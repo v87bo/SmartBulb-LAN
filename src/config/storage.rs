@@ -271,6 +271,8 @@ fn parse_and_validate_config_value(p: &Path, val: Value) -> Result<AppConfig, St
         "energy_currency",
         "energy_monitoring",
         "theme",
+        "language",
+        "global_hotkeys",
         "cloud_sse_url",
     ];
     if !KNOWN_KEYS.iter().any(|k| obj.contains_key(*k)) {

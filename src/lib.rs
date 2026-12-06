@@ -11,6 +11,7 @@ pub(crate) mod http;
 #[cfg(not(windows))]
 #[path = "platform/http_stub.rs"]
 pub(crate) mod http;
+pub mod i18n;
 pub mod platform;
 pub mod sim_bulb;
 pub mod tls_psk;

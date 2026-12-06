@@ -148,35 +148,35 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         (rgb(100, 116, 139), None, None)
     };
     match id {
-        ID_BTN_HELP => (nav.0, "? Guide", nav.1, col_card(), nav.2),
-        ID_BTN_THEME => (col_btn_theme_bg(), "Light UI", Some(col_btn_theme_fg()), col_card(), Some(col_btn_theme_border())),
-        ID_BTN_AI_REVOKE => (rgb(185, 28, 28), "Revoke", Some(rgb(255, 255, 255)), col_card(), Some(rgb(248, 113, 113))),
-        ID_BTN_BACK_HOME => (neutral.0, "<- Bulbs", neutral.1, col_card(), neutral.2),
-        ID_HOME_BTN_CLOUD => (rgb(5, 150, 105), "Cloud / QR Setup", None, col_card(), None),
-        ID_BTN_SCAN_LAN | ID_HOME_BTN_SCAN_LAN => (rgb(15, 118, 110), "Scan LAN", None, col_card(), None),
-        ID_BTN_QUERY => (rgb(37, 99, 235), "Read State", None, col_card(), None),
-        ID_BTN_SYNC_SPECS => (rgb(14, 116, 144), "Sync Specs", None, col_card(), None),
-        ID_HOME_BTN_BLE => (rgb(67, 56, 202), "Pair / BLE", None, col_card(), None),
-        ID_BTN_GROUP_ROUTES => (rgb(67, 56, 202), "Per-Bulb Via...", None, col_card(), None),
+        ID_BTN_HELP => (nav.0, t(TextKey::BtnGuide), nav.1, col_card(), nav.2),
+        ID_BTN_THEME => (col_btn_theme_bg(), t(TextKey::BtnThemeLight), Some(col_btn_theme_fg()), col_card(), Some(col_btn_theme_border())),
+        ID_BTN_AI_REVOKE => (rgb(185, 28, 28), t(TextKey::BtnAiRevoke), Some(rgb(255, 255, 255)), col_card(), Some(rgb(248, 113, 113))),
+        ID_BTN_BACK_HOME => (neutral.0, t(TextKey::BtnBackBulbs), neutral.1, col_card(), neutral.2),
+        ID_HOME_BTN_CLOUD => (rgb(5, 150, 105), t(TextKey::BtnCloudQrSetup), None, col_card(), None),
+        ID_BTN_SCAN_LAN | ID_HOME_BTN_SCAN_LAN => (rgb(15, 118, 110), t(TextKey::BtnScanLan), None, col_card(), None),
+        ID_BTN_QUERY => (rgb(37, 99, 235), t(TextKey::BtnReadState), None, col_card(), None),
+        ID_BTN_SYNC_SPECS => (rgb(14, 116, 144), t(TextKey::BtnSyncSpecs), None, col_card(), None),
+        ID_HOME_BTN_BLE => (rgb(67, 56, 202), t(TextKey::BtnPairBle), None, col_card(), None),
+        ID_BTN_GROUP_ROUTES => (rgb(67, 56, 202), t(TextKey::BtnPerBulbVia), None, col_card(), None),
         ID_ROUTES_BTN_CLEAR => (rgb(146, 64, 14), "Clear All Overrides", None, col_bg(), None),
         ID_ROUTES_BTN_CLOSE => (rgb(21, 128, 61), "Done", None, col_bg(), None),
         ID_ROUTES_BTN_UP => (neutral.0, "Up", neutral.1, col_bg(), neutral.2),
         ID_ROUTES_BTN_DN => (neutral.0, "Dn", neutral.1, col_bg(), neutral.2),
         ID_ROUTES_CHK_BASE..=ID_ROUTES_CHK_END => (col_input_bg(), "Override", None, col_card(), None),
-        ID_HOME_BTN_REFRESH_ALL => (rgb(37, 99, 235), "Refresh All", None, col_card(), None),
-        ID_HOME_BTN_ADD => (rgb(15, 118, 110), "+ Add Bulb", None, col_card(), None),
+        ID_HOME_BTN_REFRESH_ALL => (rgb(37, 99, 235), t(TextKey::BtnRefreshAll), None, col_card(), None),
+        ID_HOME_BTN_ADD => (rgb(15, 118, 110), t(TextKey::BtnAddBulb), None, col_card(), None),
         ID_HOME_BTN_SCROLL_UP => (neutral.0, "Up", neutral.1, col_card(), neutral.2),
         ID_HOME_BTN_SCROLL_DN => (neutral.0, "Dn", neutral.1, col_card(), neutral.2),
-        ID_HOME_BTN_SEL_ALL => (neutral.0, "Select All", neutral.1, col_card(), neutral.2),
-        ID_HOME_BTN_REM_SEL => (danger_sec, "Remove Sel", None, col_card(), None),
-        ID_HOME_BTN_GROUP_OPEN => (rgb(5, 122, 85), "Control Group (2+)", None, col_card(), None),
+        ID_HOME_BTN_SEL_ALL => (neutral.0, t(TextKey::BtnSelectAll), neutral.1, col_card(), neutral.2),
+        ID_HOME_BTN_REM_SEL => (danger_sec, t(TextKey::BtnRemoveSel), None, col_card(), None),
+        ID_HOME_BTN_GROUP_OPEN => (rgb(5, 122, 85), t(TextKey::BtnControlGroup), None, col_card(), None),
         ID_HOME_ROW_SEL_BASE..=ID_HOME_ROW_SEL_END => (col_input_bg(), "Select", None, col_row_bg(), None),
-        ID_HOME_ROW_REN_BASE..=ID_HOME_ROW_REN_END => (neutral.0, "Rename", neutral.1, col_row_bg(), neutral.2),
-        ID_HOME_ROW_PWR_BASE..=ID_HOME_ROW_PWR_END => (rgb(21, 128, 61), "Turn ON", None, col_row_bg(), None),
-        ID_HOME_ROW_OPEN_BASE..=ID_HOME_ROW_OPEN_END => (rgb(37, 99, 235), "Controls >", None, col_row_bg(), None),
-        ID_BTN_POWER_ON => (rgb(22, 163, 74), "TURN ON", None, col_card(), None),
-        ID_BTN_POWER_OFF => (rgb(185, 28, 28), "TURN OFF", None, col_card(), None),
-        ID_BTN_APPLY_WHITE => (rgb(37, 99, 235), "White Mode", None, col_card(), None),
+        ID_HOME_ROW_REN_BASE..=ID_HOME_ROW_REN_END => (neutral.0, t(TextKey::BtnRename), neutral.1, col_row_bg(), neutral.2),
+        ID_HOME_ROW_PWR_BASE..=ID_HOME_ROW_PWR_END => (rgb(21, 128, 61), t(TextKey::BtnTurnOn), None, col_row_bg(), None),
+        ID_HOME_ROW_OPEN_BASE..=ID_HOME_ROW_OPEN_END => (rgb(37, 99, 235), t(TextKey::BtnControls), None, col_row_bg(), None),
+        ID_BTN_POWER_ON => (rgb(22, 163, 74), t(TextKey::BtnPowerOnBig), None, col_card(), None),
+        ID_BTN_POWER_OFF => (rgb(185, 28, 28), t(TextKey::BtnPowerOffBig), None, col_card(), None),
+        ID_BTN_APPLY_WHITE => (rgb(37, 99, 235), t(TextKey::BtnApplyWhite), None, col_card(), None),
         ID_BTN_BR_10 => (chip_card.0, "10%", chip_card.1, col_card(), chip_card.2),
         ID_BTN_BR_25 => (chip_card.0, "25%", chip_card.1, col_card(), chip_card.2),
         ID_BTN_BR_50 => (chip_card.0, "50%", chip_card.1, col_card(), chip_card.2),
@@ -185,32 +185,35 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_BTN_TEMP_2700 => (rgb(180, 105, 35), "2700K", None, col_card(), None),
         ID_BTN_TEMP_4500 => (neutral_4500_card.0, "4500K", neutral_4500_card.1, col_card(), neutral_4500_card.2),
         ID_BTN_TEMP_6500 => (rgb(59, 120, 198), "6500K", None, col_card(), None),
-        ID_BTN_COLOR_PICK => (rgb(124, 58, 237), "Pick RGB Color...", None, col_card(), None),
-        ID_BTN_COL_RED => (rgb(220, 38, 38), "Red", None, col_card(), None),
-        ID_BTN_COL_ORANGE => (rgb(234, 88, 12), "Orange", None, col_card(), None),
-        ID_BTN_COL_YELLOW => (rgb(250, 204, 21), "Yellow", Some(rgb(15, 23, 42)), col_card(), Some(rgb(202, 138, 4))),
-        ID_BTN_COL_GREEN => (rgb(22, 163, 74), "Green", None, col_card(), None),
-        ID_BTN_COL_CYAN => (rgb(8, 145, 178), "Cyan", None, col_card(), None),
-        ID_BTN_COL_BLUE => (rgb(37, 99, 235), "Blue", None, col_card(), None),
-        ID_BTN_COL_PURPLE => (rgb(147, 51, 234), "Purple", None, col_card(), None),
-        ID_BTN_COL_PINK => (rgb(219, 39, 119), "Pink", None, col_card(), None),
-        ID_BTN_APPLY_SCENE => (rgb(15, 118, 110), "Apply Scene", None, col_card(), None),
-        ID_BTN_SET_TIMER => (rgb(37, 99, 235), "Set", None, col_card(), None),
+        ID_BTN_COLOR_PICK => (rgb(124, 58, 237), t(TextKey::BtnCustomColor), None, col_card(), None),
+        ID_BTN_COL_RED => (rgb(220, 38, 38), t(TextKey::BtnColRed), None, col_card(), None),
+        ID_BTN_COL_ORANGE => (rgb(234, 88, 12), t(TextKey::BtnColOrange), None, col_card(), None),
+        ID_BTN_COL_YELLOW => (rgb(250, 204, 21), t(TextKey::BtnColYellow), Some(rgb(15, 23, 42)), col_card(), Some(rgb(202, 138, 4))),
+        ID_BTN_COL_GREEN => (rgb(22, 163, 74), t(TextKey::BtnColGreen), None, col_card(), None),
+        ID_BTN_COL_CYAN => (rgb(8, 145, 178), t(TextKey::BtnColCyan), None, col_card(), None),
+        ID_BTN_COL_BLUE => (rgb(37, 99, 235), t(TextKey::BtnColBlue), None, col_card(), None),
+        ID_BTN_COL_PURPLE => (rgb(147, 51, 234), t(TextKey::BtnColPurple), None, col_card(), None),
+        ID_BTN_COL_PINK => (rgb(219, 39, 119), t(TextKey::BtnColPink), None, col_card(), None),
+        ID_BTN_APPLY_SCENE => (rgb(15, 118, 110), t(TextKey::BtnApplyScene), None, col_card(), None),
+        ID_BTN_SET_TIMER => (rgb(37, 99, 235), t(TextKey::BtnSetTimer), None, col_card(), None),
         ID_BTN_TIMER_15 => (chip_card.0, "15m", chip_card.1, col_card(), chip_card.2),
         ID_BTN_TIMER_60 => (chip_card.0, "60m", chip_card.1, col_card(), chip_card.2),
-        ID_BTN_TIMER_0 => (danger_sec, "Clear Timer", None, col_card(), None),
-        ID_BTN_SEND_RAW => (rgb(79, 70, 229), "Send DP", None, col_card(), None),
-        ID_BTN_TOGGLE_LOG => (neutral.0, "Hide Log", neutral.1, col_bg(), neutral.2),
-        ID_BTN_LIVE_SYNC => (rgb(21, 128, 61), "Live Sync: ON", None, col_bg(), None),
-        ID_BTN_ENERGY_INFO => (rgb(5, 150, 105), "Energy & Info", None, col_bg(), None),
-        ID_BTN_CLOUD_TOOLS => (rgb(14, 116, 144), "Cloud Tools", None, col_bg(), None),
-        ID_BTN_ABOUT => (nav.0, "About & Support", nav.1, col_bg(), nav.2),
-        ID_BTN_EXPORT_CFG => (neutral.0, "Export Config", neutral.1, col_bg(), neutral.2),
-        ID_BTN_IMPORT_CFG => (neutral.0, "Import Config", neutral.1, col_bg(), neutral.2),
-        ID_ABOUT_BTN_DONATE => (rgb(5, 150, 105), "Support / Donate (Sponsors)", None, col_bg(), None),
-        ID_ABOUT_BTN_GITHUB => (rgb(37, 99, 235), "GitHub Repository", None, col_bg(), None),
-        ID_ABOUT_BTN_CFG_DIR => (neutral.0, "Open Config Folder", neutral.1, col_bg(), neutral.2),
-        ID_ABOUT_BTN_CREDITS => (rgb(67, 56, 202), "Quick Guide & Credits", None, col_bg(), None),
+        ID_BTN_TIMER_0 => (danger_sec, t(TextKey::BtnClearTimer), None, col_card(), None),
+        ID_BTN_SEND_RAW => (rgb(79, 70, 229), t(TextKey::BtnSendDp), None, col_card(), None),
+        ID_BTN_TOGGLE_LOG => (neutral.0, t(TextKey::BtnHideLog), neutral.1, col_bg(), neutral.2),
+        ID_BTN_LIVE_SYNC => (rgb(21, 128, 61), t(TextKey::BtnLiveSyncOn), None, col_bg(), None),
+        ID_BTN_ENERGY_INFO => (rgb(5, 150, 105), t(TextKey::BtnEnergyInfo), None, col_bg(), None),
+        ID_BTN_CLOUD_TOOLS => (rgb(14, 116, 144), t(TextKey::BtnCloudTools), None, col_bg(), None),
+        ID_BTN_ABOUT => (nav.0, t(TextKey::BtnAboutOptions), nav.1, col_bg(), nav.2),
+        ID_BTN_EXPORT_CFG => (neutral.0, t(TextKey::BtnExportCfg), neutral.1, col_bg(), neutral.2),
+        ID_BTN_IMPORT_CFG => (neutral.0, t(TextKey::BtnImportCfg), neutral.1, col_bg(), neutral.2),
+        ID_ABOUT_BTN_DONATE => (rgb(5, 150, 105), t(TextKey::AboutBtnReleases), None, col_bg(), None),
+        ID_ABOUT_BTN_GITHUB => (rgb(37, 99, 235), t(TextKey::AboutBtnGithub), None, col_bg(), None),
+        ID_ABOUT_BTN_CFG_DIR => (neutral.0, t(TextKey::AboutBtnOpenCfgDir), neutral.1, col_bg(), neutral.2),
+        ID_ABOUT_BTN_CREDITS => (rgb(67, 56, 202), t(TextKey::AboutBtnCredits), None, col_bg(), None),
+        ID_ABOUT_BTN_HOTKEYS => (neutral.0, t(TextKey::AboutBtnHotkeysOff), neutral.1, col_card(), neutral.2),
+        ID_ABOUT_BTN_STARTUP => (neutral.0, t(TextKey::AboutBtnStartupOff), neutral.1, col_card(), neutral.2),
+        ID_ABOUT_BTN_DIAG => (rgb(14, 116, 144), t(TextKey::AboutBtnCopyDiag), None, col_card(), None),
         ID_CLOUD_BTN_DEVS => (rgb(21, 128, 61), "Fetch Devices & Keys", None, col_bg(), None),
         ID_CLOUD_BTN_TOKEN => (rgb(37, 99, 235), "Pair New Bulb ->", None, col_bg(), None),
         ID_CLOUD_BTN_REFRESH_SPEC => (rgb(15, 118, 110), "Refresh Bulb Specs", None, col_bg(), None),
@@ -236,8 +239,8 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_FLY_BTN_SEL_NONE => (neutral.0, "Clear", neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_SCROLL_UP => (neutral.0, "Up", neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_SCROLL_DN => (neutral.0, "Dn", neutral.1, col_bg(), neutral.2),
-        ID_FLY_BTN_ON => (rgb(22, 163, 74), "Turn ON", None, col_bg(), None),
-        ID_FLY_BTN_OFF => (rgb(185, 28, 28), "Turn OFF", None, col_bg(), None),
+        ID_FLY_BTN_ON => (rgb(22, 163, 74), t(TextKey::BtnTurnOn), None, col_bg(), None),
+        ID_FLY_BTN_OFF => (rgb(185, 28, 28), t(TextKey::BtnTurnOff), None, col_bg(), None),
         ID_FLY_BTN_BR_BASE..=ID_FLY_BTN_BR_END => {
             const LABELS: [&str; 5] = ["10%", "25%", "50%", "75%", "100%"];
             (chip_canvas.0, LABELS[(id - ID_FLY_BTN_BR_BASE) as usize], chip_canvas.1, col_bg(), chip_canvas.2)
@@ -254,10 +257,10 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
             let (_, sname) = FLY_QUICK_SCENES[(id - ID_FLY_BTN_SCN_BASE) as usize];
             (rgb(15, 118, 110), sname, None, col_bg(), None)
         }
-        ID_FLY_BTN_OPEN_APP => (rgb(37, 99, 235), "Open Full App", None, col_bg(), None),
-        ID_FLY_BTN_EXIT => (danger_sec, "Exit App", None, col_bg(), None),
+        ID_FLY_BTN_OPEN_APP => (rgb(37, 99, 235), t(TextKey::BtnOpenFullApp), None, col_bg(), None),
+        ID_FLY_BTN_EXIT => (danger_sec, t(TextKey::BtnExitApp), None, col_bg(), None),
         ID_FLY_ROW_CHK_BASE..=ID_FLY_ROW_CHK_END => (col_input_bg(), "Select Bulb", None, col_card(), None),
-        ID_FLY_ROW_PWR_BASE..=ID_FLY_ROW_PWR_END => (rgb(21, 128, 61), "Turn ON", None, col_card(), None),
+        ID_FLY_ROW_PWR_BASE..=ID_FLY_ROW_PWR_END => (rgb(21, 128, 61), t(TextKey::BtnTurnOn), None, col_card(), None),
         ID_CT_BTN_QR_SCENES => (rgb(37, 99, 235), "Load Scenes", None, col_card(), None),
         ID_CT_BTN_QR_RUN => (rgb(5, 150, 105), "Run Scene", None, col_card(), None),
         ID_CT_BTN_LOCK_STATUS => (neutral.0, "Check Lock", neutral.1, col_card(), neutral.2),
@@ -268,15 +271,15 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_CT_BTN_DESIRED_SHOW => (neutral.0, "View Queue", neutral.1, col_card(), neutral.2),
         ID_CT_BTN_INSIGHTS => (rgb(15, 118, 110), "Run Forensic Insights", None, col_card(), None),
         ID_CT_BTN_PULSE_PROBE => (rgb(14, 116, 144), "Probe Pulse", None, col_card(), None),
-        ID_ENG_TAB_DAILY => (chip_canvas.0, "Daily 24h", chip_canvas.1, col_bg(), chip_canvas.2),
-        ID_ENG_TAB_WEEKLY => (chip_canvas.0, "Weekly 7d", chip_canvas.1, col_bg(), chip_canvas.2),
-        ID_ENG_TAB_MONTHLY => (chip_canvas.0, "Monthly 30d", chip_canvas.1, col_bg(), chip_canvas.2),
-        ID_ENG_TAB_YEARLY => (chip_canvas.0, "Yearly 12m", chip_canvas.1, col_bg(), chip_canvas.2),
-        ID_ENG_BTN_SAVE_CAL => (rgb(21, 128, 61), "Save Calibration", None, col_card(), None),
-        ID_ENG_BTN_SYNC_CLOUD => (rgb(37, 99, 235), "Sync Cloud 7d", None, col_card(), None),
-        ID_ENG_BTN_REFRESH_INFO => (rgb(14, 116, 144), "Refresh Info & Signal", None, col_card(), None),
-        ID_ENG_BTN_COPY_INFO => (neutral.0, "Copy Info", neutral.1, col_card(), neutral.2),
-        ID_ENG_BTN_TOGGLE_MON => (rgb(21, 128, 61), "Monitor: ON", None, col_bg(), None),
+        ID_ENG_TAB_DAILY => (chip_canvas.0, t(TextKey::EngTabDaily), chip_canvas.1, col_bg(), chip_canvas.2),
+        ID_ENG_TAB_WEEKLY => (chip_canvas.0, t(TextKey::EngTabWeekly), chip_canvas.1, col_bg(), chip_canvas.2),
+        ID_ENG_TAB_MONTHLY => (chip_canvas.0, t(TextKey::EngTabMonthly), chip_canvas.1, col_bg(), chip_canvas.2),
+        ID_ENG_TAB_YEARLY => (chip_canvas.0, t(TextKey::EngTabYearly), chip_canvas.1, col_bg(), chip_canvas.2),
+        ID_ENG_BTN_SAVE_CAL => (rgb(21, 128, 61), t(TextKey::EngBtnSaveCal), None, col_card(), None),
+        ID_ENG_BTN_SYNC_CLOUD => (rgb(37, 99, 235), t(TextKey::EngBtnSyncCloud), None, col_card(), None),
+        ID_ENG_BTN_REFRESH_INFO => (rgb(14, 116, 144), t(TextKey::EngBtnRefreshInfo), None, col_card(), None),
+        ID_ENG_BTN_COPY_INFO => (neutral.0, t(TextKey::EngBtnCopyInfo), neutral.1, col_card(), neutral.2),
+        ID_ENG_BTN_TOGGLE_MON => (rgb(21, 128, 61), t(TextKey::EngMonitorOn), None, col_bg(), None),
         _ => (neutral.0, "Action", neutral.1, col_card(), neutral.2),
     }
 }
@@ -301,12 +304,12 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = col_btn_neutral_bg();
                 fg_custom = Some(col_btn_neutral_fg());
                 custom_border = Some(col_btn_neutral_border());
-                dynamic_text = Some("Hide Log".to_string());
+                dynamic_text = Some(t(TextKey::BtnHideLog).to_string());
             } else {
                 base_col = col_btn_nav_bg();
                 fg_custom = Some(col_btn_nav_fg());
                 custom_border = Some(col_btn_nav_border());
-                dynamic_text = Some("Show Log".to_string());
+                dynamic_text = Some(t(TextKey::BtnShowLog).to_string());
             }
         }
         ID_BTN_LIVE_SYNC => {
@@ -320,12 +323,12 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = rgb(21, 128, 61);
                 fg_custom = None;
                 custom_border = None;
-                dynamic_text = Some("Live Sync: ON".to_string());
+                dynamic_text = Some(t(TextKey::BtnLiveSyncOn).to_string());
             } else {
                 base_col = col_btn_neutral_bg();
                 fg_custom = Some(col_btn_neutral_fg());
                 custom_border = Some(col_btn_neutral_border());
-                dynamic_text = Some("Live Sync: OFF".to_string());
+                dynamic_text = Some(t(TextKey::BtnLiveSyncOff).to_string());
             }
         }
         ID_BTN_THEME => {
@@ -333,9 +336,9 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
             fg_custom = Some(col_btn_theme_fg());
             custom_border = Some(col_btn_theme_border());
             if is_light_theme() {
-                dynamic_text = Some("Dark UI".to_string());
+                dynamic_text = Some(t(TextKey::BtnThemeDark).to_string());
             } else {
-                dynamic_text = Some("Light UI".to_string());
+                dynamic_text = Some(t(TextKey::BtnThemeLight).to_string());
             }
         }
         ID_BTN_ENERGY_INFO => {
@@ -349,12 +352,44 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = rgb(5, 150, 105);
                 fg_custom = None;
                 custom_border = None;
-                dynamic_text = Some("Energy & Info".to_string());
+                dynamic_text = Some(t(TextKey::BtnEnergyInfo).to_string());
             } else {
                 base_col = col_btn_neutral_bg();
                 fg_custom = Some(col_btn_neutral_fg());
                 custom_border = Some(col_btn_neutral_border());
-                dynamic_text = Some("Energy: OFF".to_string());
+                dynamic_text = Some(t(TextKey::BtnEnergyOff).to_string());
+            }
+        }
+        ID_ABOUT_BTN_HOTKEYS => {
+            let hk_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.global_hotkeys))
+                    .unwrap_or(false)
+            });
+            if hk_on {
+                base_col = rgb(21, 128, 61);
+                fg_custom = None;
+                custom_border = None;
+                dynamic_text = Some(t(TextKey::AboutBtnHotkeysOn).to_string());
+            } else {
+                base_col = col_btn_neutral_bg();
+                fg_custom = Some(col_btn_neutral_fg());
+                custom_border = Some(col_btn_neutral_border());
+                dynamic_text = Some(t(TextKey::AboutBtnHotkeysOff).to_string());
+            }
+        }
+        ID_ABOUT_BTN_STARTUP => {
+            if is_start_with_windows_enabled() {
+                base_col = rgb(21, 128, 61);
+                fg_custom = None;
+                custom_border = None;
+                dynamic_text = Some(t(TextKey::AboutBtnStartupOn).to_string());
+            } else {
+                base_col = col_btn_neutral_bg();
+                fg_custom = Some(col_btn_neutral_fg());
+                custom_border = Some(col_btn_neutral_border());
+                dynamic_text = Some(t(TextKey::AboutBtnStartupOff).to_string());
             }
         }
         ID_ENG_BTN_TOGGLE_MON => {
@@ -368,12 +403,12 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = rgb(21, 128, 61);
                 fg_custom = None;
                 custom_border = None;
-                dynamic_text = Some("Monitor: ON".to_string());
+                dynamic_text = Some(t(TextKey::EngMonitorOn).to_string());
             } else {
                 base_col = col_btn_neutral_bg();
                 fg_custom = Some(col_btn_neutral_fg());
                 custom_border = Some(col_btn_neutral_border());
-                dynamic_text = Some("Monitor: OFF".to_string());
+                dynamic_text = Some(t(TextKey::EngMonitorOff).to_string());
             }
         }
         ID_ENG_TAB_DAILY | ID_ENG_TAB_WEEKLY | ID_ENG_TAB_MONTHLY | ID_ENG_TAB_YEARLY => {
@@ -430,7 +465,7 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                     .unwrap_or(false)
             });
             if all_sel {
-                dynamic_text = Some("Deselect All".to_string());
+                dynamic_text = Some(t(TextKey::BtnDeselectAll).to_string());
             }
         }
         ID_HOME_BTN_GROUP_OPEN => {
@@ -442,9 +477,13 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
             });
             if sel_n >= 2 {
                 base_col = rgb(5, 122, 85);
-                dynamic_text = Some(format!("Control Group ({sel_n}) ->"));
+                dynamic_text = Some(if i18n::active_lang() == Lang::PtBr {
+                    format!("Controlar Grupo ({sel_n}) ->")
+                } else {
+                    format!("Control Group ({sel_n}) ->")
+                });
             } else {
-                dynamic_text = Some("Control Group (Select 2+)".to_string());
+                dynamic_text = Some(t(TextKey::BtnControlGroup).to_string());
             }
         }
         ID_HOME_ROW_SEL_BASE..=ID_HOME_ROW_SEL_END => {
@@ -490,7 +529,7 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = rgb(5, 122, 85);
                 fg_custom = None;
                 custom_border = None;
-                dynamic_text = Some("Save".to_string());
+                dynamic_text = Some(t(TextKey::BtnSave).to_string());
             }
         }
         ID_HOME_ROW_PWR_BASE..=ID_HOME_ROW_PWR_END => {
@@ -509,10 +548,10 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
             outer_bg = if is_sel { col_row_sel_bg() } else { col_row_bg() };
             if is_on {
                 base_col = rgb(185, 28, 28);
-                dynamic_text = Some("Turn OFF".to_string());
+                dynamic_text = Some(t(TextKey::BtnTurnOff).to_string());
             } else {
                 base_col = rgb(21, 128, 61);
-                dynamic_text = Some("Turn ON".to_string());
+                dynamic_text = Some(t(TextKey::BtnTurnOn).to_string());
             }
         }
         ID_HOME_ROW_OPEN_BASE..=ID_HOME_ROW_OPEN_END => {
@@ -552,10 +591,10 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
             outer_bg = if checked { col_row_sel_bg() } else { col_card() };
             if is_on {
                 base_col = rgb(185, 28, 28);
-                dynamic_text = Some("Turn OFF".to_string());
+                dynamic_text = Some(t(TextKey::BtnTurnOff).to_string());
             } else {
                 base_col = rgb(21, 128, 61);
-                dynamic_text = Some("Turn ON".to_string());
+                dynamic_text = Some(t(TextKey::BtnTurnOn).to_string());
             }
         }
         ID_FLY_BTN_COL_BASE..=ID_FLY_BTN_COL_END => {
@@ -1470,7 +1509,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         );
 
         let (b_txt, b_fg, b_bg, b_bd): (String, COLORREF, COLORREF, COLORREF) = if d.busy {
-            ("COMMUNICATING...".to_string(), col_amber(), col_amber_bg(), col_amber_border())
+            (t(TextKey::HdrStatusCommunicating).to_string(), col_amber(), col_amber_bg(), col_amber_border())
         } else {
             match d.view {
                 MainView::Home => {
@@ -1496,11 +1535,11 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                             ("BLE UNCHECKED".to_string(), col_muted(), col_slate_bg(), col_slate_border())
                         }
                     } else if d.bulbs_on_count > 0 {
-                        (format!("{} / {} BULBS ON", d.bulbs_on_count, d.bulb_count), col_green(), col_green_bg(), col_green_border())
+                        (format!("{} / {} {}", d.bulbs_on_count, d.bulb_count, t(TextKey::HdrStatusAllOn)), col_green(), col_green_bg(), col_green_border())
                     } else if d.visible_count > 0 && d.visible_offline_count == d.visible_count {
-                        ("ALL OFFLINE".to_string(), col_muted(), col_slate_bg(), col_slate_border())
+                        (t(TextKey::HdrStatusAllOffline).to_string(), col_muted(), col_slate_bg(), col_slate_border())
                     } else {
-                        ("ALL BULBS OFF".to_string(), col_muted(), col_slate_bg(), col_slate_border())
+                        (t(TextKey::HdrStatusAllOff).to_string(), col_muted(), col_slate_bg(), col_slate_border())
                     }
                 }
                 MainView::GroupControl(_) => {
@@ -1531,11 +1570,11 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                             RowVisualStatus::BleUnknown => ("BLE UNCHECKED".to_string(), col_muted(), col_slate_bg(), col_slate_border()),
                         }
                     } else if d.active_visual.status == RowVisualStatus::Offline {
-                        ("BULB OFFLINE".to_string(), col_muted(), col_slate_bg(), col_slate_border())
+                        (t(TextKey::HdrStatusBulbOffline).to_string(), col_muted(), col_slate_bg(), col_slate_border())
                     } else if d.active_visual.effective_power {
-                        ("BULB IS ON".to_string(), col_green(), col_green_bg(), col_green_border())
+                        (t(TextKey::HdrStatusBulbOn).to_string(), col_green(), col_green_bg(), col_green_border())
                     } else {
-                        ("BULB IS OFF / IDLE".to_string(), col_muted(), col_slate_bg(), col_slate_border())
+                        (t(TextKey::HdrStatusBulbOff).to_string(), col_muted(), col_slate_bg(), col_slate_border())
                     }
                 }
             }
@@ -1581,7 +1620,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 draw_round_box(mem_dc, RECT { left: s(16), top: s(74), right: cw - s(16), bottom: s(132) }, col_card(), col_border(), rad);
                 draw_text(
                     mem_dc,
-                    "1. MY SMART BULBS — DISCOVERY, ACCOUNT SETUP & QUICK ACTIONS",
+                    t(TextKey::HdrHomeCard1),
                     RECT { left: s(28), top: s(77), right: cw - s(28), bottom: s(95) },
                     col_blue(),
                     f_bold,
@@ -1593,13 +1632,14 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 draw_round_box(mem_dc, RECT { left: s(16), top: s(140), right: cw - s(16), bottom: s(498) }, col_card(), col_border(), rad);
                 let list_hdr = if d.visible_count < d.bulb_count {
                     format!(
-                        "2. DETECTED & SAVED BULBS ({} OF {} — VIA: {})",
+                        "{} ({}/{} — VIA: {})",
+                        t(TextKey::HdrHomeCard2),
                         d.visible_count,
                         d.bulb_count,
                         d.via_label.to_ascii_uppercase()
                     )
                 } else {
-                    format!("2. DETECTED & SAVED BULBS ({})", d.bulb_count)
+                    format!("{} ({})", t(TextKey::HdrHomeCard2), d.bulb_count)
                 };
                 draw_text(mem_dc, &list_hdr, RECT { left: s(28), top: s(144), right: s(448), bottom: s(164) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 let has_scroll = d.visible_count > HOME_VISIBLE_ROWS;
@@ -1610,7 +1650,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 } else if d.visible_count < d.bulb_count {
                     format!("{} hidden (switch Via to Auto to see all)", d.bulb_count - d.visible_count)
                 } else {
-                    "Check [ ] to select for Group  |  Double-click to open controls".to_string()
+                    t(TextKey::HdrHomeHint).to_string()
                 };
                 draw_text(mem_dc, &right_hint, RECT { left: s(454), top: s(144), right: cw - s(28), bottom: s(164) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
@@ -1813,7 +1853,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     )
                 } else {
                     (
-                        "Check 2+ bulbs above for Group Control".to_string(),
+                        t(TextKey::HdrGroupHint).to_string(),
                         col_muted(),
                         f_ui,
                     )
@@ -1870,7 +1910,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     );
                     G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
                 } else {
-                    draw_text(mem_dc, "1. BULB CONTROLS & CONNECTION", RECT { left: s(28), top: s(79), right: s(296), bottom: s(99) }, col_blue(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    draw_text(mem_dc, t(TextKey::HdrDetailConn), RECT { left: s(28), top: s(79), right: s(296), bottom: s(99) }, col_blue(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                     draw_text(
                         mem_dc,
                         &d.profile.summary(),
@@ -1900,7 +1940,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 let card2_title = if is_group {
                     format!("2. POWER, SMART BRIGHTNESS (GROUP: {} BULBS) & WHITE TEMPERATURE", d.group_names.len())
                 } else {
-                    "2. POWER, SMART BRIGHTNESS & WHITE TEMPERATURE".to_string()
+                    t(TextKey::HdrDetailCard2Title).to_string()
                 };
                 draw_text(
                     mem_dc,
@@ -1974,10 +2014,10 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
                 }
 
-                draw_text(mem_dc, "Bright (%):", RECT { left: s(26), top: s(270), right: s(108), bottom: s(294) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailBrightLbl), RECT { left: s(26), top: s(270), right: s(108), bottom: s(294) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 draw_text(mem_dc, "%", RECT { left: s(854), top: s(270), right: s(874), bottom: s(294) }, col_muted(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                draw_text(mem_dc, "White:", RECT { left: s(26), top: s(312), right: s(84), bottom: s(336) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailWhiteLbl), RECT { left: s(26), top: s(312), right: s(84), bottom: s(336) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 draw_text(mem_dc, "%", RECT { left: s(854), top: s(312), right: s(874), bottom: s(336) }, col_muted(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 // CARD 3: RGB COLOR, SCENES, TIMER & RAW DP (364..544)
@@ -2044,12 +2084,12 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     s(6),
                 );
 
-                draw_text(mem_dc, "Scene:", RECT { left: s(26), top: s(448), right: s(66), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                draw_text(mem_dc, "Timer (min):", RECT { left: s(422), top: s(448), right: s(504), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailSceneLbl), RECT { left: s(26), top: s(448), right: s(66), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailTimerLbl), RECT { left: s(422), top: s(448), right: s(504), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                draw_text(mem_dc, "Raw DP ID:", RECT { left: s(26), top: s(498), right: s(106), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                draw_text(mem_dc, "Value (bool/int/JSON):", RECT { left: s(166), top: s(498), right: s(314), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                draw_text(mem_dc, "Tip: press ENTER in numeric fields!", RECT { left: s(668), top: s(498), right: cw - s(22), bottom: s(522) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailRawIdLbl), RECT { left: s(26), top: s(498), right: s(106), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailRawValLbl), RECT { left: s(166), top: s(498), right: s(314), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                draw_text(mem_dc, t(TextKey::HdrDetailTipEnter), RECT { left: s(668), top: s(498), right: cw - s(22), bottom: s(522) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
             }
         }
 
@@ -2057,12 +2097,12 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         // SHARED LOG FOOTER (558..582) — Collapsible Log + Live Sync + Energy & Info + Cloud Tools
         // =================================================================
         G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
-        let footer_right = if d.view == MainView::Home { s(552) } else { cw - s(16) };
+        let footer_right = if d.view == MainView::Home { s(546) } else { cw - s(16) };
         if d.show_log {
             let log_hdr = if d.view == MainView::Home {
-                "ACTIVITY LOG"
+                t(TextKey::HdrActivityLog)
             } else {
-                "ACTIVITY LOG (LAN / CLOUD / BLE)"
+                t(TextKey::HdrActivityLogDetail)
             };
             draw_text(
                 mem_dc,
@@ -2075,11 +2115,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         } else {
             let max_preview = if d.view == MainView::Home { 14 } else { 62 };
             let preview = if d.last_log.is_empty() {
-                if d.view == MainView::Home {
-                    "Log hidden".to_string()
-                } else {
-                    "Log hidden — click [Show Log] anytime.".to_string()
-                }
+                t(TextKey::HdrLogHidden).to_string()
             } else {
                 truncate_chars(&d.last_log, max_preview)
             };

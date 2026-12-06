@@ -251,6 +251,89 @@ fn main() {
             }
             Ok(())
         })(),
+        "lang" | "language" => (|| -> Result<(), String> {
+            let mut cfg = load_config();
+            if let Some(arg) = args.get(1) {
+                let low = arg.trim().to_ascii_lowercase();
+                if !matches!(
+                    low.as_str(),
+                    "auto" | "en" | "en-us" | "en-gb" | "english" | "pt" | "pt-br" | "pt_br" | "pt-pt" | "portuguese" | "portugues" | "português"
+                ) {
+                    return Err(format!("Invalid language '{arg}' (use 'auto', 'en', or 'pt-br')."));
+                }
+                cfg.language = smartbulb_lan::i18n::normalize_language_pref(&low).to_string();
+                save_config(&cfg)?;
+            }
+            let pref = normalize_language(&cfg.language);
+            let resolved = smartbulb_lan::i18n::resolve_lang(pref);
+            if json_mode {
+                println!(
+                    "{}",
+                    json!({
+                        "ok": true,
+                        "language": pref,
+                        "resolved": resolved.code(),
+                        "display": resolved.display_name(),
+                    })
+                );
+            } else {
+                println!("Language: {} (active: {})", pref, resolved.display_name());
+            }
+            Ok(())
+        })(),
+        "hotkeys" | "global-hotkeys" => (|| -> Result<(), String> {
+            let mut cfg = load_config();
+            if let Some(arg) = args.get(1) {
+                cfg.global_hotkeys = match arg.trim().to_ascii_lowercase().as_str() {
+                    "on" | "1" | "true" | "enable" => true,
+                    "off" | "0" | "false" | "disable" => false,
+                    other => return Err(format!("Invalid hotkeys value '{other}' (use 'on' or 'off').")),
+                };
+                save_config(&cfg)?;
+            }
+            if json_mode {
+                println!("{}", json!({ "ok": true, "global_hotkeys": cfg.global_hotkeys }));
+            } else {
+                println!(
+                    "Global Hotkeys: {} (Ctrl+Alt+L toggle power, Ctrl+Alt+Up/Down brightness)",
+                    if cfg.global_hotkeys { "ON" } else { "OFF" }
+                );
+            }
+            Ok(())
+        })(),
+        "diag-report" | "bug-report" => {
+            let cfg = load_config();
+            let active = smartbulb_lan::i18n::resolve_lang(&cfg.language);
+            let report = format!(
+                "### SmartBulb-LAN Redacted Diagnostics\n\
+                 - **Version:** v{} ({} {})\n\
+                 - **Theme:** {} | **Language:** {} (resolved: {})\n\
+                 - **Transport:** Via=`{}` | Sync=`{}` | Proto=`{}` | Bulbs={}\n\
+                 - **Profile:** `{}`\n\
+                 - **Options:** LiveSync={} | EnergyMonitor={} | GlobalHotkeys={}\n\
+                 - **Note:** All IPs, MACs, Device IDs, Local Keys, SSIDs & Cloud tokens are intentionally omitted.",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                normalize_theme(&cfg.theme),
+                normalize_language(&cfg.language),
+                active.code(),
+                cfg.transport,
+                cfg.sync_transport,
+                cfg.protocol_version,
+                cfg.bulbs.len(),
+                cfg.profile.summary(),
+                cfg.live_sync,
+                cfg.energy_monitoring,
+                cfg.global_hotkeys,
+            );
+            if json_mode {
+                println!("{}", json!({ "ok": true, "report": report }));
+            } else {
+                println!("{report}");
+            }
+            Ok(())
+        }
         "energy-monitor" => (|| -> Result<(), String> {
             let mut cfg = load_config();
             if let Some(arg) = args.get(1) {
@@ -2659,6 +2742,10 @@ fn main() {
                 | "live-sync"
                 | "show-log"
                 | "theme"
+                | "lang"
+                | "language"
+                | "hotkeys"
+                | "global-hotkeys"
                 | "energy-monitor"
                 | "energy-config"
                 | "energy"

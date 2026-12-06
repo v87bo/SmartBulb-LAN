@@ -1,33 +1,108 @@
 use super::*;
 
-pub(super) const APP_REPO_URL: &str = "https://github.com/Jaefferson/smartbulb-lan";
-pub(super) const APP_DONATE_URL: &str = "https://github.com/sponsors/Jaefferson";
+pub(super) const APP_REPO_URL: &str = "https://github.com/v87bo/SmartBulb-LAN";
+pub(super) const APP_RELEASES_URL: &str = "https://github.com/v87bo/SmartBulb-LAN/releases";
 
 pub(super) const ID_ABOUT_BTN_DONATE: u16 = 360;
 pub(super) const ID_ABOUT_BTN_GITHUB: u16 = 361;
 pub(super) const ID_ABOUT_BTN_CFG_DIR: u16 = 362;
 pub(super) const ID_ABOUT_BTN_CREDITS: u16 = 363;
+pub(super) const ID_ABOUT_COMBO_LANG: u16 = 364;
+pub(super) const ID_ABOUT_BTN_HOTKEYS: u16 = 365;
+pub(super) const ID_ABOUT_BTN_STARTUP: u16 = 366;
+pub(super) const ID_ABOUT_BTN_DIAG: u16 = 367;
+
+const ABOUT_BASE_W: i32 = 584;
+const ABOUT_BASE_H: i32 = 456;
+
+static G_ABOUT_LANG_COMBO: AtomicUsize = AtomicUsize::new(0);
+
+pub(super) unsafe fn sync_about_lang_combo(hwnd: HWND) {
+    let hc = G_ABOUT_LANG_COMBO.load(Ordering::Acquire) as HWND;
+    if hc.is_null() || IsWindow(hc) == 0 {
+        let _ = hwnd;
+        return;
+    }
+    let cur_pref = UI.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| normalize_language(&s.cfg.language)))
+            .unwrap_or("auto")
+    });
+    SendMessageW(hc, CB_RESETCONTENT, 0, 0);
+    for item in [
+        t(TextKey::AboutLangAuto),
+        Lang::En.display_name(),
+        Lang::PtBr.display_name(),
+    ] {
+        let w = to_wide(item);
+        SendMessageW(hc, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+    }
+    let idx = match cur_pref {
+        "en" => 1,
+        "pt-br" => 2,
+        _ => 0,
+    };
+    SendMessageW(hc, CB_SETCURSEL, idx, 0);
+}
 
 unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let p = G_SCALE_PCT.load(Ordering::Acquire);
             let s = |v: i32| sc(v, p);
             let f_bold = G_FONT_BOLD.load(Ordering::Relaxed) as HFONT;
+            let f_ui = G_FONT_UI.load(Ordering::Relaxed) as HFONT;
 
-            let h_don = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(272), s(258), s(36), ID_ABOUT_BTN_DONATE, f_bold);
-            let h_git = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(286), s(272), s(258), s(36), ID_ABOUT_BTN_GITHUB, f_bold);
-            let h_cfg = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(316), s(258), s(34), ID_ABOUT_BTN_CFG_DIR, f_bold);
-            let h_crd = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(286), s(316), s(258), s(34), ID_ABOUT_BTN_CREDITS, f_bold);
+            // Card 2 controls: Language ComboBox + Redacted Diagnostics + Opt-in Global Hotkeys & Startup
+            let h_lang = create_child(
+                hwnd,
+                "COMBOBOX",
+                "",
+                CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                s(114),
+                s(222),
+                s(206),
+                s(140),
+                ID_ABOUT_COMBO_LANG,
+                f_ui,
+            );
+            G_ABOUT_LANG_COMBO.store(h_lang as usize, Ordering::Release);
+            sync_about_lang_combo(hwnd);
+
+            let h_diag = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(330), s(220), s(224), s(30), ID_ABOUT_BTN_DIAG, f_bold);
+            let h_hk = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(260), s(256), s(32), ID_ABOUT_BTN_HOTKEYS, f_bold);
+            let h_st = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(298), s(260), s(256), s(32), ID_ABOUT_BTN_STARTUP, f_bold);
+
+            // Bottom 2x2 action links
+            let h_git = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(368), s(268), s(34), ID_ABOUT_BTN_GITHUB, f_bold);
+            let h_rel = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(368), s(268), s(34), ID_ABOUT_BTN_DONATE, f_bold);
+            let h_cfg = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(408), s(268), s(34), ID_ABOUT_BTN_CFG_DIR, f_bold);
+            let h_crd = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(408), s(268), s(34), ID_ABOUT_BTN_CREDITS, f_bold);
 
             let h_tip = create_tooltip_window(hwnd, p);
             if !h_tip.is_null() {
-                add_tooltip(h_tip, hwnd, h_don, "Open GitHub Sponsors page in your browser to optionally support ongoing open-source development.");
-                add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, releases & issue tracker).");
+                add_tooltip(h_tip, hwnd, h_lang, "Switch UI language instantly (Auto detects Windows language; EN or PT-BR). Auto-saved.");
+                add_tooltip(h_tip, hwnd, h_diag, "Copy Markdown diagnostics for bug reports (automatically scrubs all IPs, MACs, Device IDs, Local Keys & tokens).");
+                add_tooltip(h_tip, hwnd, h_hk, "Opt-in global Windows hotkeys (default OFF): Ctrl+Alt+L toggles power; Ctrl+Alt+Up/Down adjusts brightness even inside games.");
+                add_tooltip(h_tip, hwnd, h_st, "Opt-in Start with Windows via standard Startup\\SmartBulb-LAN.lnk (--tray). Zero Windows Registry writes!");
+                add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
+                add_tooltip(h_tip, hwnd, h_rel, "Open GitHub Releases to check for new portable Windows x64 updates & SHA-256 checksums.");
                 add_tooltip(h_tip, hwnd, h_cfg, "Open the local folder containing smartbulb_config.json in Windows Explorer.");
                 add_tooltip(h_tip, hwnd, h_crd, "Open the Quick Guide with full MIT license & open-source dependency credits.");
             }
             0
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
+            SetTextColor(wparam as HDC, col_text());
+            SetBkColor(wparam as HDC, col_input_bg());
+            G_BRUSH_INPUT.load(Ordering::Relaxed) as LRESULT
         }
         WM_PAINT => {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -45,8 +120,8 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             let f_ui = G_FONT_UI.load(Ordering::Relaxed) as HFONT;
             let f_mono = G_FONT_MONO.load(Ordering::Relaxed) as HFONT;
 
-            // Card 1: Program Identity & Details
-            let card1 = RECT { left: s(16), top: s(14), right: cr.right - s(16), bottom: s(184) };
+            // Card 1: Program Identity & Details (14..186)
+            let card1 = RECT { left: s(16), top: s(14), right: cr.right - s(16), bottom: s(186) };
             draw_round_box(hdc, card1, col_card(), col_border(), rad);
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
 
@@ -58,37 +133,37 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             draw_text(hdc, &ver_hdr, RECT { left: s(28), top: s(22), right: cr.right - s(28), bottom: s(44) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             draw_text(
                 hdc,
-                "100% Free & Open-Source (MIT License) | Zero telemetry | Zero bundled keys",
+                t(TextKey::AboutFreeBanner),
                 RECT { left: s(28), top: s(44), right: cr.right - s(28), bottom: s(64) },
                 col_text(),
                 f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             draw_text(
                 hdc,
-                "Author & Maintainer: Jaefferson | AI-Assisted Dev: Antigravity (Google DeepMind)",
-                RECT { left: s(28), top: s(70), right: cr.right - s(28), bottom: s(90) },
+                t(TextKey::AboutAuthorLine),
+                RECT { left: s(28), top: s(68), right: cr.right - s(28), bottom: s(88) },
                 col_muted(),
                 f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             draw_text(
                 hdc,
-                "Transports: Local LAN (v3.3-v3.5) | BYOK Tuya Dev (TLS 1.3/1.2) | BYOC QR | BLE",
-                RECT { left: s(28), top: s(92), right: cr.right - s(28), bottom: s(112) },
+                t(TextKey::AboutTransportsLine),
+                RECT { left: s(28), top: s(90), right: cr.right - s(28), bottom: s(110) },
                 col_muted(),
                 f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             draw_text(
                 hdc,
-                "Security: Windows DPAPI secrets | OS CSPRNG | Constant-time MAC | Zeroized keys",
-                RECT { left: s(28), top: s(114), right: cr.right - s(28), bottom: s(134) },
+                t(TextKey::AboutSecurityLine),
+                RECT { left: s(28), top: s(112), right: cr.right - s(28), bottom: s(132) },
                 col_muted(),
                 f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            let cfg_str = if G_AUDIT_MODE.load(Ordering::Relaxed) {
+            let cfg_str = if G_AUDIT_MODE.load(Ordering::Relaxed) || G_DEMO_MODE.load(Ordering::Relaxed) {
                 "Config: smartbulb_config.json (local portable)".to_string()
             } else {
                 format!("Config: {}", config_path().display())
@@ -96,36 +171,44 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             draw_text(
                 hdc,
                 &cfg_str,
-                RECT { left: s(28), top: s(138), right: cr.right - s(28), bottom: s(158) },
+                RECT { left: s(28), top: s(136), right: cr.right - s(28), bottom: s(156) },
                 col_text(),
                 f_mono,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            let scale_str = format!("Display Scale: {}% (Per-Monitor DPI v2)  |  Copyright (c) 2026 Jaefferson", p);
+            let scale_str = format!("Display Scale: {}% (Per-Monitor DPI v2)  |  Copyright (c) 2026 Jaefferson Queiroz", p);
             draw_text(
                 hdc,
                 &scale_str,
-                RECT { left: s(28), top: s(159), right: cr.right - s(28), bottom: s(179) },
+                RECT { left: s(28), top: s(158), right: cr.right - s(28), bottom: s(178) },
                 col_muted(),
                 f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
 
-            // Card 2: Optional Support / Donation
-            let card2 = RECT { left: s(16), top: s(192), right: cr.right - s(16), bottom: s(262) };
+            // Card 2: Preferences & Zero-Bloat Opt-In Tools (194..358)
+            let card2 = RECT { left: s(16), top: s(194), right: cr.right - s(16), bottom: s(358) };
             draw_round_box(hdc, card2, col_card(), col_border(), rad);
             draw_text(
                 hdc,
-                "SUPPORT THIS OPEN-SOURCE PROJECT (OPTIONAL)",
-                RECT { left: s(28), top: s(198), right: cr.right - s(28), bottom: s(218) },
+                t(TextKey::AboutCardPrefs),
+                RECT { left: s(28), top: s(200), right: cr.right - s(28), bottom: s(219) },
                 col_amber(),
+                f_bold,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            draw_text(
+                hdc,
+                t(TextKey::AboutLblLang),
+                RECT { left: s(28), top: s(223), right: s(110), bottom: s(247) },
+                col_text(),
                 f_bold,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
             draw_text(
                 hdc,
-                "SmartBulb-LAN is free forever under MIT. If it makes your smart lights faster & more private, feel free to star on GitHub or sponsor development:",
-                RECT { left: s(28), top: s(219), right: cr.right - s(28), bottom: s(258) },
+                t(TextKey::AboutShortcutsHint),
+                RECT { left: s(28), top: s(300), right: cr.right - s(28), bottom: s(352) },
                 col_muted(),
                 f_ui,
                 DT_LEFT | DT_WORDBREAK,
@@ -146,11 +229,89 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u16;
             let code = ((wparam >> 16) & 0xFFFF) as WORD;
-            if code == BN_CLICKED && !G_AUDIT_MODE.load(Ordering::Relaxed) {
+            if code == CBN_SELCHANGE && id == ID_ABOUT_COMBO_LANG {
+                let hc = G_ABOUT_LANG_COMBO.load(Ordering::Acquire) as HWND;
+                let sel = SendMessageW(hc, CB_GETCURSEL, 0, 0);
+                let pref = match sel {
+                    1 => "en",
+                    2 => "pt-br",
+                    _ => "auto",
+                };
+                let active = i18n::set_active_lang_from_config(pref);
+                let log_upd = UI.with(|c| {
+                    let mut g = c.borrow_mut();
+                    let st = g.as_mut()?;
+                    st.cfg.language = pref.to_string();
+                    maybe_save_config(&st.cfg);
+                    Some(st.push_log(format!(
+                        "Language switched to '{}' (active: {}, auto-saved).",
+                        pref,
+                        active.display_name()
+                    )))
+                });
+                if let Some((hl, txt)) = log_upd {
+                    sync_log_control(hl, &txt);
+                }
+                refresh_all_windows_language();
+                return 0;
+            }
+            if code == BN_CLICKED {
                 match id {
-                    ID_ABOUT_BTN_DONATE => shell_open_target(hwnd, APP_DONATE_URL),
-                    ID_ABOUT_BTN_GITHUB => shell_open_target(hwnd, APP_REPO_URL),
-                    ID_ABOUT_BTN_CFG_DIR => {
+                    ID_ABOUT_BTN_HOTKEYS => {
+                        let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+                        let upd = UI.with(|c| {
+                            let mut g = c.borrow_mut();
+                            let st = g.as_mut()?;
+                            st.cfg.global_hotkeys = !st.cfg.global_hotkeys;
+                            let now_on = st.cfg.global_hotkeys;
+                            maybe_save_config(&st.cfg);
+                            Some(now_on)
+                        });
+                        if let Some(now_on) = upd {
+                            let reg_ok = sync_global_hotkeys(main_hw, now_on);
+                            let msg = if now_on {
+                                if reg_ok || G_AUDIT_MODE.load(Ordering::Relaxed) || G_DEMO_MODE.load(Ordering::Relaxed) {
+                                    "Global hotkeys enabled (Ctrl+Alt+L toggle power, Ctrl+Alt+Up/Down brightness ±15%).".to_string()
+                                } else {
+                                    "Global hotkeys requested, but another Windows app already claimed Ctrl+Alt+L / Up / Down.".to_string()
+                                }
+                            } else {
+                                "Global hotkeys disabled and unregistered cleanly.".to_string()
+                            };
+                            let log_upd = UI.with(|c| c.borrow_mut().as_mut().map(|s| s.push_log(msg)));
+                            if let Some((hl, txt)) = log_upd {
+                                sync_log_control(hl, &txt);
+                            }
+                            InvalidateRect(hwnd, ptr::null(), 0);
+                        }
+                    }
+                    ID_ABOUT_BTN_STARTUP => {
+                        if !G_AUDIT_MODE.load(Ordering::Relaxed) && !G_DEMO_MODE.load(Ordering::Relaxed) {
+                            let want_on = !is_start_with_windows_enabled();
+                            let msg = match set_start_with_windows(want_on) {
+                                Ok(true) => "Start with Windows enabled: created Startup\\SmartBulb-LAN.lnk (--tray, zero Registry writes).".to_string(),
+                                Ok(false) => "Start with Windows disabled: removed Startup\\SmartBulb-LAN.lnk.".to_string(),
+                                Err(e) => format!("Start with Windows error: {e}"),
+                            };
+                            let log_upd = UI.with(|c| c.borrow_mut().as_mut().map(|s| s.push_log(msg)));
+                            if let Some((hl, txt)) = log_upd {
+                                sync_log_control(hl, &txt);
+                            }
+                            InvalidateRect(hwnd, ptr::null(), 0);
+                        }
+                    }
+                    ID_ABOUT_BTN_DIAG => {
+                        if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+                            let _ = copy_redacted_diagnostics(hwnd);
+                        }
+                    }
+                    ID_ABOUT_BTN_DONATE if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
+                        shell_open_target(hwnd, APP_RELEASES_URL);
+                    }
+                    ID_ABOUT_BTN_GITHUB if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
+                        shell_open_target(hwnd, APP_REPO_URL);
+                    }
+                    ID_ABOUT_BTN_CFG_DIR if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
                         let p = config_path();
                         let dir = p
                             .parent()
@@ -159,7 +320,9 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                             .unwrap_or_else(|| ".".to_string());
                         shell_open_target(hwnd, &dir);
                     }
-                    ID_ABOUT_BTN_CREDITS => open_help_window(hwnd),
+                    ID_ABOUT_BTN_CREDITS if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
+                        open_help_window(hwnd);
+                    }
                     _ => {}
                 }
             }
@@ -171,6 +334,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             0
         }
         WM_DESTROY => {
+            G_ABOUT_LANG_COMBO.store(0, Ordering::Release);
             G_ABOUT_HWND.store(0, Ordering::Release);
             0
         }
@@ -207,26 +371,17 @@ pub(super) unsafe fn open_about_window(owner: HWND) {
             G_ABOUT_REG.store(true, Ordering::Release);
         }
     }
-    let p = G_SCALE_PCT.load(Ordering::Acquire);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    let mut rc = RECT { left: 0, top: 0, right: sc(564, p), bottom: sc(368, p) };
-    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let x = wa.left + ((wa.right - wa.left) - w) / 2;
-    let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
-
-    let title = to_wide("About SmartBulb-LAN & Support");
     let real_owner = resolve_main_owner(owner);
+    let (x, y, w, h) = subwindow_centered_rect(real_owner, ABOUT_BASE_W, ABOUT_BASE_H, style);
+    let title = to_wide(t(TextKey::AboutWinTitle));
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),
         title.as_ptr(),
         style,
-        x.max(wa.left),
-        y.max(wa.top),
+        x,
+        y,
         w,
         h,
         real_owner,

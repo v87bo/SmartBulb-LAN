@@ -27,6 +27,9 @@ Core commands:
   live-sync [on|off]                           Show or toggle GUI background Live Sync (saved to config + synced to GUI)
   show-log [on|off]                            Show or toggle GUI Activity Log panel (saved to config + synced to GUI)
   theme [dark|light]                           Show or toggle GUI Dark / Light theme (saved to config + synced to GUI)
+  lang [auto|en|pt-br]                         Show or switch GUI/CLI language live (auto detects OS language)
+  hotkeys [on|off]                             Show or toggle opt-in Windows global hotkeys (Ctrl+Alt+L / Up / Down)
+  diag-report                                  Print safe auto-redacted Markdown diagnostics for GitHub bug reports
   energy-monitor [on|off]                      Show or toggle live energy consumption monitoring & ledger recording
   profile                                      Show currently synchronized DeviceProfile
   profile-refresh | sync-specs                 Sync bulb specs/profile using Sync (Auto: Cloud QR -> Tuya Dev -> LAN -> BLE)

@@ -131,13 +131,13 @@ pub(super) unsafe fn sync_main_window_height(hwnd: HWND) {
         ShowWindow(h_log as HWND, if show_log { SW_SHOW } else { SW_HIDE });
     }
     if h_btn_toggle != 0 {
-        let lbl = if show_log { "Hide Log" } else { "Show Log" };
+        let lbl = if show_log { t(TextKey::BtnHideLog) } else { t(TextKey::BtnShowLog) };
         let wlbl = to_wide(lbl);
         SetWindowTextW(h_btn_toggle as HWND, wlbl.as_ptr());
         InvalidateRect(h_btn_toggle as HWND, ptr::null(), 0);
     }
     if h_btn_live != 0 {
-        let lbl = if live_sync { "Live Sync: ON" } else { "Live Sync: OFF" };
+        let lbl = if live_sync { t(TextKey::BtnLiveSyncOn) } else { t(TextKey::BtnLiveSyncOff) };
         let wlbl = to_wide(lbl);
         SetWindowTextW(h_btn_live as HWND, wlbl.as_ptr());
         InvalidateRect(h_btn_live as HWND, ptr::null(), 0);

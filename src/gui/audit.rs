@@ -572,6 +572,7 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
 
 pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32 {
     G_AUDIT_MODE.store(true, Ordering::Release);
+    i18n::set_active_lang(Lang::En);
     crate::energy::set_energy_audit_mode(true);
     let exit_code = unsafe {
         enable_best_dpi_awareness();
@@ -1385,6 +1386,58 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
             name: "theme_toggle_dark_light".to_string(),
             passed: theme_toggle_ok,
             detail: theme_detail,
+        });
+
+        // Bilingual PT-BR live language switch & overflow verification pass (0 text_overflows in EN & PT-BR!)
+        let mut ptbr_switched = false;
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_ABOUT as usize), 0);
+        pump_messages();
+        let ab_lang_hw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+        if !ab_lang_hw.is_null() && IsWindow(ab_lang_hw) != 0 {
+            let h_cmb = GetDlgItem(ab_lang_hw, ID_ABOUT_COMBO_LANG as i32);
+            if !h_cmb.is_null() {
+                SendMessageW(h_cmb, CB_SETCURSEL, 2, 0);
+                SendMessageW(
+                    ab_lang_hw,
+                    WM_COMMAND,
+                    ((CBN_SELCHANGE as usize) << 16) | (ID_ABOUT_COMBO_LANG as usize),
+                    h_cmb as LPARAM,
+                );
+                pump_messages();
+                ptbr_switched = i18n::active_lang() == Lang::PtBr
+                    && UI.with(|c| c.borrow().as_ref().is_some_and(|s| s.cfg.language == "pt-br"));
+            }
+            windows.push(inspect_window(ab_lang_hw, "AboutSupport_PTBR", scale_pct));
+            SendMessageW(ab_lang_hw, WM_CLOSE, 0, 0);
+            pump_messages();
+        }
+        windows.push(inspect_window(hwnd, "Main_Home_PTBR", scale_pct));
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_HOME_ROW_OPEN_BASE as usize), 0);
+        pump_messages();
+        windows.push(inspect_window(hwnd, "Main_BulbControl_PTBR", scale_pct));
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_BACK_HOME as usize), 0);
+        pump_messages();
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_ENERGY_INFO as usize), 0);
+        pump_messages();
+        let eng_pt = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
+        if !eng_pt.is_null() && IsWindow(eng_pt) != 0 {
+            windows.push(inspect_window(eng_pt, "EnergyMonitor_PTBR", scale_pct));
+            SendMessageW(eng_pt, WM_CLOSE, 0, 0);
+            pump_messages();
+        }
+        i18n::set_active_lang(Lang::En);
+        UI.with(|c| {
+            if let Some(st) = c.borrow_mut().as_mut() {
+                st.cfg.language = "en".to_string();
+            }
+        });
+        refresh_all_windows_language();
+        pump_messages();
+        let ptbr_restored = i18n::active_lang() == Lang::En;
+        interactions.push(AuditInteraction {
+            name: "i18n_live_switch_en_ptbr".to_string(),
+            passed: ptbr_switched && ptbr_restored,
+            detail: format!("switched_ptbr={ptbr_switched}, restored_en={ptbr_restored}"),
         });
 
         pump_messages();

@@ -1,5 +1,6 @@
 use crate::ble;
 use crate::config::*;
+use crate::i18n::{self, Lang, TextKey, t};
 use crate::tuya_cloud;
 use crate::tuya_lan;
 use crate::tuya_sharing::{self, QrChallenge, QrSession};
@@ -26,6 +27,7 @@ mod cloud_tools_win;
 mod cloud_win;
 mod energy_win;
 mod help_win;
+mod hotkeys;
 mod live_sync;
 mod main_views;
 mod main_win;
@@ -49,6 +51,7 @@ use cloud_tools_win::*;
 use cloud_win::*;
 use energy_win::*;
 use help_win::*;
+use hotkeys::*;
 use live_sync::*;
 use main_views::*;
 use main_win::*;
@@ -311,6 +314,7 @@ static G_ABOUT_REG: AtomicBool = AtomicBool::new(false);
 // Zero overhead in normal GUI usage; never touches user config or network/BLE.
 static G_AUDIT_MODE: AtomicBool = AtomicBool::new(false);
 static G_DEMO_MODE: AtomicBool = AtomicBool::new(false);
+static G_LANG_OVERRIDE: AtomicBool = AtomicBool::new(false);
 static G_AUDIT_COLLECT: AtomicBool = AtomicBool::new(false);
 static G_AUDIT_DRAW_CTRL_ID: AtomicU32 = AtomicU32::new(0);
 static G_AUDIT_DRAW_BG: AtomicU32 = AtomicU32::new(rgb(18, 20, 27));
@@ -1332,10 +1336,91 @@ where
     100
 }
 
+/// Parses optional `--lang=<auto|en|pt-br>` (or `--lang <val>`) override for `--demo` / testing.
+pub fn parse_lang_arg<I>(args: I) -> Option<String>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let raw = arg
+            .strip_prefix("--lang=")
+            .map(str::to_string)
+            .or_else(|| if arg == "--lang" { it.next() } else { None });
+        if let Some(v) = raw {
+            let norm = i18n::normalize_language_pref(&v);
+            return Some(norm.to_string());
+        }
+    }
+    None
+}
+
+/// Refreshes active localized window titles, accessible owner-drawn button labels, and repaints
+/// every open window live without restarting the app.
+pub(super) unsafe fn refresh_all_windows_language() {
+    unsafe extern "system" fn sync_btn_text_cb(child: HWND, _lp: LPARAM) -> BOOL {
+        let mut cls = [0u16; 32];
+        let n = GetClassNameW(child, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+        if String::from_utf16_lossy(&cls[..n]).eq_ignore_ascii_case("Button") {
+            let id = GetDlgCtrlID(child);
+            if id > 0 {
+                let lbl = button_style(id as u16).1;
+                if !lbl.is_empty() {
+                    let w = to_wide(lbl);
+                    SetWindowTextW(child, w.as_ptr());
+                }
+            }
+        }
+        1
+    }
+
+    let about_hw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+    if !about_hw.is_null() && IsWindow(about_hw) != 0 {
+        let wt = to_wide(t(TextKey::AboutWinTitle));
+        SetWindowTextW(about_hw, wt.as_ptr());
+        sync_about_lang_combo(about_hw);
+    }
+    let eng_hw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
+    if !eng_hw.is_null() && IsWindow(eng_hw) != 0 {
+        let wt = to_wide(t(TextKey::EngWinTitle));
+        SetWindowTextW(eng_hw, wt.as_ptr());
+        sync_energy_window_targets();
+    }
+
+    let atoms = [
+        &G_MAIN_HWND,
+        &G_HELP_HWND,
+        &G_CLOUD_HWND,
+        &G_QR_HWND,
+        &G_ADV_HWND,
+        &G_ABOUT_HWND,
+        &G_ROUTES_HWND,
+        &G_CLOUD_TOOLS_HWND,
+        &G_ENERGY_HWND,
+        &G_FLYOUT_HWND,
+    ];
+    let flags = RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_UPDATENOW;
+    for atom in atoms {
+        let hw = atom.load(Ordering::Acquire) as HWND;
+        if !hw.is_null() && IsWindow(hw) != 0 {
+            let _ = EnumChildWindows(hw, Some(sync_btn_text_cb), 0);
+            let _ = RedrawWindow(hw, ptr::null(), ptr::null_mut(), flags);
+        }
+    }
+    let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+    if !main_hw.is_null() && IsWindow(main_hw) != 0 {
+        tray_sync_from_state(main_hw);
+    }
+}
+
 pub fn run_gui() -> i32 {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if ai_consent::parse_trace_arg(cli_args.clone()) {
         crate::trace::enable_tracing(true);
+    }
+    if let Some(lang_pref) = parse_lang_arg(cli_args.clone()) {
+        i18n::set_active_lang_from_config(&lang_pref);
+        G_LANG_OVERRIDE.store(true, Ordering::Release);
     }
     if let Some(out_path) = parse_ui_audit_arg(cli_args.clone()) {
         let forced_scale = parse_audit_scale_arg(cli_args);
@@ -1477,6 +1562,9 @@ pub fn run_gui() -> i32 {
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, ptr::null_mut(), 0, 0) > 0 {
             if msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN && handle_enter_key(msg.hwnd) {
+                continue;
+            }
+            if msg.message == WM_KEYDOWN && handle_gui_shortcut_keydown(hwnd, msg.hwnd, msg.wParam) {
                 continue;
             }
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE {

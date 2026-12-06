@@ -37,6 +37,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 load_config()
             };
             set_theme_from_str(&cfg.theme);
+            if !G_AUDIT_MODE.load(Ordering::Relaxed) && !G_LANG_OVERRIDE.load(Ordering::Acquire) {
+                i18n::set_active_lang_from_config(&cfg.language);
+            }
             crate::energy::set_energy_monitoring_enabled(cfg.energy_monitoring);
 
             let f_title = create_font(-s(19), FW_BOLD, "Segoe UI");
@@ -221,7 +224,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             let h_btn_energy_info = mk_btn(214, 559, 108, 22, ID_BTN_ENERGY_INFO, false);
             let h_btn_cloud_tools = mk_btn(328, 559, 96, 22, ID_BTN_CLOUD_TOOLS, false);
             // Global app/backup footer buttons live exclusively on Tela 1
-            let h_btn_about = mk_btn(558, 559, 112, 22, ID_BTN_ABOUT, false);
+            let h_btn_about = mk_btn(552, 559, 118, 22, ID_BTN_ABOUT, false);
             let h_btn_export = mk_btn(676, 559, 100, 22, ID_BTN_EXPORT_CFG, false);
             let h_btn_import = mk_btn(782, 559, 102, 22, ID_BTN_IMPORT_CFG, true);
 
@@ -467,6 +470,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             sync_log_control(log_h, &log_txt);
             apply_view_visibility(hwnd);
             if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+                let init_hotkeys = UI.with(|c| c.borrow().as_ref().is_some_and(|s| s.cfg.global_hotkeys));
+                let _ = sync_global_hotkeys(hwnd, init_hotkeys);
                 tray_install(hwnd);
                 start_live_sync_monitor(hwnd);
                 // Periodic 30-minute keep-alive check so saved QR sessions automatically rotate tokens
@@ -479,6 +484,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                     dispatch_passive_ble_probe(hwnd);
                 }
             }
+            0
+        }
+        WM_HOTKEY => {
+            handle_wm_hotkey(hwnd, wparam as i32);
             0
         }
         WM_APP_TRAYICON => {
@@ -504,6 +513,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         || st.cfg.cloud_access_id != fresh.cloud_access_id
                         || st.cfg.cloud_access_secret != fresh.cloud_access_secret;
                     let theme_changed = normalize_theme(&st.cfg.theme) != normalize_theme(&fresh.theme);
+                    let lang_changed = normalize_language(&st.cfg.language) != normalize_language(&fresh.language);
+                    let hotkeys_changed = st.cfg.global_hotkeys != fresh.global_hotkeys;
                     let mon_changed = st.cfg.energy_monitoring != fresh.energy_monitoring;
                     st.cfg = fresh.clone();
                     st.cust_colors = parse_custom_colors_colorref(&st.cfg.custom_colors);
@@ -520,6 +531,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         net_changed,
                         cloud_changed,
                         theme_changed,
+                        lang_changed,
+                        hotkeys_changed,
                         mon_changed,
                         st.h_ip,
                         st.h_devid,
@@ -542,6 +555,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                     net_changed,
                     cloud_changed,
                     theme_changed,
+                    lang_changed,
+                    hotkeys_changed,
                     mon_changed,
                     h_ip,
                     h_id,
@@ -579,6 +594,17 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                     if theme_changed {
                         set_theme_from_str(&fresh.theme);
                         refresh_all_windows_theme();
+                    }
+                    if lang_changed {
+                        i18n::set_active_lang_from_config(&fresh.language);
+                        refresh_all_windows_language();
+                    }
+                    if hotkeys_changed {
+                        let _ = sync_global_hotkeys(hwnd, fresh.global_hotkeys);
+                        let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+                        if !ahw.is_null() && IsWindow(ahw) != 0 {
+                            InvalidateRect(ahw, ptr::null(), 0);
+                        }
                     }
                     set_edit_string(h_ip, &fresh.ip);
                     set_edit_string(h_id, &fresh.device_id);
@@ -1136,7 +1162,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         });
                         if let Some((on, h_btn, hl, txt)) = upd {
                             if h_btn != 0 {
-                                let wlbl = to_wide(if on { "Live Sync: ON" } else { "Live Sync: OFF" });
+                                let wlbl = to_wide(if on { t(TextKey::BtnLiveSyncOn) } else { t(TextKey::BtnLiveSyncOff) });
                                 SetWindowTextW(h_btn as HWND, wlbl.as_ptr());
                                 InvalidateRect(h_btn as HWND, ptr::null(), 0);
                             }
@@ -1146,6 +1172,25 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         }
                     }
                     ID_BTN_ABOUT | ID_TRAY_ABOUT => open_about_window(hwnd),
+                    ID_TRAY_TOGGLE_HOTKEYS => {
+                        let upd = UI.with(|c| {
+                            let mut g = c.borrow_mut();
+                            let st = g.as_mut()?;
+                            st.cfg.global_hotkeys = !st.cfg.global_hotkeys;
+                            maybe_save_config(&st.cfg);
+                            Some(st.cfg.global_hotkeys)
+                        });
+                        if let Some(now_on) = upd {
+                            let _ = sync_global_hotkeys(hwnd, now_on);
+                            let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+                            if !ahw.is_null() && IsWindow(ahw) != 0 {
+                                InvalidateRect(ahw, ptr::null(), 0);
+                            }
+                        }
+                    }
+                    ID_TRAY_COPY_DIAG => {
+                        let _ = copy_redacted_diagnostics(hwnd);
+                    }
                     ID_TRAY_TOGGLE_WIN => tray_toggle_window(hwnd),
                     ID_BTN_BACK_HOME => open_home_view(hwnd),
                     ID_BTN_GROUP_ROUTES => open_routes_window(hwnd),
@@ -1721,6 +1766,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
         }
         WM_DESTROY => {
             G_MAIN_HWND.store(0, Ordering::Release);
+            unregister_global_hotkeys(hwnd);
             ai_consent::revoke_session_now(ptr::null_mut());
             crate::sim_bulb::stop_global_demo_lab();
             stop_agent_bridge();

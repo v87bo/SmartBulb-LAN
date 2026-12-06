@@ -5,6 +5,8 @@ pub(super) const ID_TRAY_POWER_ON: u16 = 402;
 pub(super) const ID_TRAY_POWER_OFF: u16 = 403;
 pub(super) const ID_TRAY_QUERY: u16 = 412;
 pub(super) const ID_TRAY_ABOUT: u16 = 414;
+pub(super) const ID_TRAY_TOGGLE_HOTKEYS: u16 = 415;
+pub(super) const ID_TRAY_COPY_DIAG: u16 = 416;
 pub(super) const ID_TRAY_EXIT: u16 = 419;
 
 pub(super) const TRAY_BR_PRESETS: [u32; 5] = [10, 25, 50, 75, 100];
@@ -566,8 +568,12 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
         return;
     }
     let visible = IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0;
-    let toggle_label = if visible { "Hide to System Tray" } else { "Open SmartBulb-LAN" };
-    let (busy, status_hdr) = UI.with(|cell| {
+    let toggle_label = if visible {
+        t(TextKey::TrayHideWindow)
+    } else {
+        t(TextKey::TrayShowWindow)
+    };
+    let (busy, hotkeys_on, status_hdr) = UI.with(|cell| {
         cell.borrow()
             .as_ref()
             .map(|s| {
@@ -578,21 +584,28 @@ unsafe fn show_tray_context_menu(hwnd: HWND) {
                 } else {
                     vis.badge_text.to_string()
                 };
-                (s.busy, format!("{} [{st}]  |  Via: {via}", s.cfg.device_name))
+                (
+                    s.busy,
+                    s.cfg.global_hotkeys,
+                    format!("{} [{st}]  |  Via: {via}", s.cfg.device_name),
+                )
             })
-            .unwrap_or((false, "SmartBulb-LAN".to_string()))
+            .unwrap_or((false, false, "SmartBulb-LAN".to_string()))
     });
     let act_flags = if busy { MF_STRING | MF_GRAYED } else { MF_STRING };
+    let hk_flags = if hotkeys_on { MF_STRING | MF_CHECKED } else { MF_STRING };
 
     append_menu_item(menu, MF_STRING, ID_TRAY_TOGGLE_WIN, toggle_label);
     append_menu_item(menu, MF_STRING | MF_GRAYED, 0, &status_hdr);
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-    append_menu_item(menu, act_flags, ID_TRAY_POWER_ON, "Turn ON");
-    append_menu_item(menu, act_flags, ID_TRAY_POWER_OFF, "Turn OFF");
-    append_menu_item(menu, act_flags, ID_TRAY_QUERY, "Read Live State");
+    append_menu_item(menu, act_flags, ID_TRAY_POWER_ON, t(TextKey::BtnTurnOn));
+    append_menu_item(menu, act_flags, ID_TRAY_POWER_OFF, t(TextKey::BtnTurnOff));
+    append_menu_item(menu, act_flags, ID_TRAY_QUERY, t(TextKey::TrayReadState));
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, ptr::null());
-    append_menu_item(menu, MF_STRING, ID_TRAY_ABOUT, "About & Support...");
-    append_menu_item(menu, MF_STRING, ID_TRAY_EXIT, "Exit SmartBulb-LAN");
+    append_menu_item(menu, hk_flags, ID_TRAY_TOGGLE_HOTKEYS, t(TextKey::TrayToggleHotkeys));
+    append_menu_item(menu, MF_STRING, ID_TRAY_COPY_DIAG, t(TextKey::TrayCopyDiag));
+    append_menu_item(menu, MF_STRING, ID_TRAY_ABOUT, t(TextKey::TrayAboutOptions));
+    append_menu_item(menu, MF_STRING, ID_TRAY_EXIT, t(TextKey::TrayExit));
     let _ = SetMenuDefaultItem(menu, ID_TRAY_TOGGLE_WIN as UINT, 0);
 
     let mut pt = POINT::default();

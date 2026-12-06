@@ -386,6 +386,12 @@ pub struct AppConfig {
     /// GUI visual theme: `"dark"` (default) or `"light"` (auto-saved).
     #[serde(default = "default_theme")]
     pub theme: String,
+    /// Display language preference: `"auto"` (OS default), `"en"`, or `"pt-br"` (auto-saved).
+    #[serde(default = "default_language")]
+    pub language: String,
+    /// Opt-in Windows global hotkeys (`Ctrl+Alt+L` toggle power, `Ctrl+Alt+Up/Down` brightness; OFF by default).
+    #[serde(default)]
+    pub global_hotkeys: bool,
     /// Optional open HTTP/2 SSE (`text/event-stream`) push URL (`https://...`) for zero-MQTT
     /// port-443 real-time event streaming (empty by default).
     #[serde(default)]
@@ -458,6 +464,15 @@ pub fn default_theme() -> String {
     "dark".to_string()
 }
 
+pub fn default_language() -> String {
+    "auto".to_string()
+}
+
+/// Normalizes a user/config language setting into `"auto"`, `"en"`, or `"pt-br"`.
+pub fn normalize_language(raw: &str) -> &'static str {
+    crate::i18n::normalize_language_pref(raw)
+}
+
 /// Normalizes any user/config theme string into `"light"` or `"dark"` (default `"dark"`).
 pub fn normalize_theme(raw: &str) -> &'static str {
     if raw.trim().eq_ignore_ascii_case("light") || raw.trim().eq_ignore_ascii_case("claro") {
@@ -513,6 +528,8 @@ impl fmt::Debug for AppConfig {
             .field("live_sync", &self.live_sync)
             .field("energy_monitoring", &self.energy_monitoring)
             .field("theme", &self.theme)
+            .field("language", &self.language)
+            .field("global_hotkeys", &self.global_hotkeys)
             .finish()
     }
 }
@@ -634,6 +651,8 @@ impl Default for AppConfig {
             energy_currency: default_energy_currency(),
             energy_monitoring: default_energy_monitoring(),
             theme: default_theme(),
+            language: default_language(),
+            global_hotkeys: false,
             cloud_sse_url: String::new(),
             preserved_dpapi_blobs: HashMap::new(),
         }

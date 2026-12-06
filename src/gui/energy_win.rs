@@ -263,7 +263,7 @@ pub(super) fn record_all_gui_bulbs_energy_sample() {
 }
 
 /// Copies a UTF-16 string to the Windows clipboard cleanly (zero external crates).
-unsafe fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
+pub(super) unsafe fn copy_text_to_clipboard(hwnd: HWND, text: &str) -> bool {
     const CF_UNICODETEXT: UINT = 13;
     const GMEM_MOVEABLE: UINT = 0x0002;
     #[link(name = "user32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
@@ -463,7 +463,7 @@ pub(super) unsafe fn sync_energy_window_targets() {
         (list, st.cfg.active_bulb_index)
     });
     SendMessageW(ht, CB_RESETCONTENT, 0, 0);
-    let all_w = to_wide("All Bulbs (Total)");
+    let all_w = to_wide(t(TextKey::EngAllBulbsTotal));
     SendMessageW(ht, CB_ADDSTRING, 0, all_w.as_ptr() as LPARAM);
     for n in &names {
         let w = to_wide(n);
@@ -625,7 +625,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
     draw_text(
         mem_dc,
-        "Target:",
+        t(TextKey::EngTarget),
         RECT { left: s(16), top: s(14), right: s(64), bottom: s(42) },
         col_muted(),
         f_bold,
@@ -640,7 +640,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     let kpi_col_bg = col_kpi_bg();
     let cost_per_hour = (live_watts / 1000.0) * tariff;
     let (pwr_big, pwr_sub, pwr_val_col) = if !mon_enabled {
-        ("Paused".to_string(), "Monitoring disabled".to_string(), col_muted())
+        (t(TextKey::EngPaused).to_string(), t(TextKey::EngMonitoringDisabled).to_string(), col_muted())
     } else {
         let c = if has_hw_sensor || live_watts > 1.0 {
             col_green()
@@ -654,17 +654,17 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     let proj_sub = if mon_enabled {
         format!("Now: {}/h", fmt_cost_small(cost_per_hour, &currency))
     } else {
-        "Disk logging paused".to_string()
+        t(TextKey::EngDiskPaused).to_string()
     };
     let kpis: [(&str, String, String, COLORREF); 4] = [
         (
-            "LIVE POWER",
+            t(TextKey::EngKpiLivePower),
             pwr_big,
             pwr_sub,
             pwr_val_col,
         ),
         (
-            "PERIOD USAGE",
+            t(TextKey::EngKpiPeriodUsage),
             if series.total_wh >= 1000.0 {
                 format!("{:.3} kWh", series.total_kwh)
             } else {
@@ -674,13 +674,13 @@ unsafe fn paint_energy_window(hwnd: HWND) {
             col_kpi_blue(),
         ),
         (
-            "PERIOD COST",
+            t(TextKey::EngKpiPeriodCost),
             fmt_cost(series.total_cost_brl, &currency),
-            format!("Rate: {}/kWh", fmt_cost(tariff, &currency)),
+            format!("{} {}/kWh", t(TextKey::EngLblRate), fmt_cost(tariff, &currency)),
             col_green(),
         ),
         (
-            "MONTHLY EST.",
+            t(TextKey::EngKpiMonthlyEst),
             format!("{}/mo", fmt_cost(series.projected_monthly_cost_brl, &currency)),
             proj_sub,
             col_amber(),
@@ -720,16 +720,16 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     }
 
     G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-    draw_text(mem_dc, "Currency:", RECT { left: s(26), top: s(136), right: s(88), bottom: s(162) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(mem_dc, "Rate/kWh:", RECT { left: s(146), top: s(136), right: s(214), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(mem_dc, "Rated W:", RECT { left: s(276), top: s(136), right: s(344), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(mem_dc, "Standby:", RECT { left: s(404), top: s(136), right: s(466), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, t(TextKey::EngLblCurrency), RECT { left: s(26), top: s(136), right: s(88), bottom: s(162) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, t(TextKey::EngLblRate), RECT { left: s(146), top: s(136), right: s(214), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, t(TextKey::EngLblRatedW), RECT { left: s(276), top: s(136), right: s(344), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, t(TextKey::EngLblStandby), RECT { left: s(404), top: s(136), right: s(466), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     // =========================================================================
     // CARD 2: BAR CHART — DAILY / WEEKLY / MONTHLY / YEARLY (180..414)
     // =========================================================================
     draw_round_box(mem_dc, RECT { left: s(16), top: s(180), right: cw - s(16), bottom: s(414) }, col_card(), col_border(), rad);
-    let chart_title = format!("2. CONSUMPTION CHART — {}", series.period_title.to_uppercase());
+    let chart_title = format!("{} — {}", t(TextKey::EngSecChartPrefix), series.period_title.to_uppercase());
     draw_text(
         mem_dc,
         &chart_title,
@@ -860,9 +860,9 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     if series.total_wh <= 0.001 {
         G_AUDIT_DRAW_BG.store(plot_bg, Ordering::Relaxed);
         let empty_msg = if mon_enabled {
-            "Recording usage automatically via Live Sync — click [Sync Cloud 7d] to backfill history."
+            t(TextKey::EngEmptyRecording)
         } else {
-            "Energy monitoring paused — click [Monitor: OFF] to resume (previous history preserved)."
+            t(TextKey::EngEmptyPaused)
         };
         draw_text(
             mem_dc,
@@ -881,7 +881,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(422), right: cw - s(16), bottom: ch - s(14) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "3. BULB TECHNICAL INFO — IP, ID, MAC, SIGNAL & TIME ZONE",
+        t(TextKey::EngSecInfoTitle),
         RECT { left: s(28), top: s(430), right: s(494), bottom: s(454) },
         col_green(),
         f_bold,
@@ -1414,7 +1414,7 @@ pub(super) unsafe fn open_energy_window(owner: HWND) {
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     let real_owner = resolve_main_owner(owner);
     let (x, y, win_w, win_h) = subwindow_centered_rect(real_owner, ENG_BASE_W, ENG_BASE_H, style);
-    let title = to_wide("Energy Monitor & Bulb Info — Power, Usage & Diagnostics");
+    let title = to_wide(t(TextKey::EngWinTitle));
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),
