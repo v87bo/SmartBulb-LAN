@@ -4,8 +4,6 @@
 use hmac::{Hmac, Mac};
 use md5::{Digest as Md5Digest, Md5};
 use sha2::Sha256;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type HmacSha256 = Hmac<Sha256>;
@@ -161,40 +159,12 @@ pub(crate) fn md5_16(data: &[u8]) -> [u8; 16] {
     out
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn to_wide(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-#[repr(C)]
-struct WinSystemTime {
-    w_year: u16,
-    w_month: u16,
-    w_day_of_week: u16,
-    w_day: u16,
-    w_hour: u16,
-    w_minute: u16,
-    w_second: u16,
-    w_milliseconds: u16,
-}
-
-#[repr(C)]
-struct TimeZoneInformation {
-    bias: i32,
-    standard_name: [u16; 32],
-    standard_date: WinSystemTime,
-    standard_bias: i32,
-    daylight_name: [u16; 32],
-    daylight_date: WinSystemTime,
-    daylight_bias: i32,
-}
-
-#[link(name = "kernel32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
-extern "system" {
-    fn GetTimeZoneInformation(lpTimeZoneInformation: *mut TimeZoneInformation) -> u32;
-    fn GetLocalTime(lpSystemTime: *mut WinSystemTime);
-}
-
-/// Snapshot of local Windows date/time (no external `chrono`/`time` crate needed).
+/// Snapshot of local wall-clock date/time (no external `chrono`/`time` crate needed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LocalDateTime {
     pub year: i32,
@@ -206,41 +176,14 @@ pub(crate) struct LocalDateTime {
     pub weekday: u8, // 0 = Sun .. 6 = Sat
 }
 
-/// Reads the current local wall-clock date/time via Win32 `GetLocalTime`.
+/// Reads the current local wall-clock date/time via the OS platform boundary.
 pub(crate) fn local_date_time_now() -> LocalDateTime {
-    let mut st = std::mem::MaybeUninit::<WinSystemTime>::zeroed();
-    // SAFETY: `st` points to a properly sized `WinSystemTime` for Win32 `GetLocalTime`.
-    unsafe { GetLocalTime(st.as_mut_ptr()) };
-    // SAFETY: `GetLocalTime` always initializes every field of `WinSystemTime`.
-    let st = unsafe { st.assume_init() };
-    LocalDateTime {
-        year: st.w_year as i32,
-        month: st.w_month.clamp(1, 12) as u8,
-        day: st.w_day.clamp(1, 31) as u8,
-        hour: (st.w_hour % 24) as u8,
-        minute: (st.w_minute % 60) as u8,
-        second: (st.w_second % 60) as u8,
-        weekday: (st.w_day_of_week % 7) as u8,
-    }
+    crate::platform::local_date_time_now()
 }
 
 /// Returns the local UTC offset in minutes (e.g. `-180` for `UTC-03:00` Brazil, `+60` for `UTC+01:00`).
 pub(crate) fn local_utc_offset_minutes() -> i32 {
-    let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
-    // SAFETY: `tzi` points to a valid `TimeZoneInformation` struct.
-    let rc = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
-    if rc == u32::MAX {
-        return 0;
-    }
-    // SAFETY: `GetTimeZoneInformation` initialized `tzi` when `rc != u32::MAX`.
-    let tzi = unsafe { tzi.assume_init() };
-    // Win32 Bias is defined as `UTC = local + bias`, so `local - UTC = -bias`.
-    let bias = match rc {
-        2 => tzi.bias.saturating_add(tzi.daylight_bias),
-        1 => tzi.bias.saturating_add(tzi.standard_bias),
-        _ => tzi.bias,
-    };
-    -bias
+    crate::platform::local_utc_offset_minutes()
 }
 
 /// Formats the local UTC offset cleanly (e.g. `"UTC-03:00"` or `"UTC+05:30"`).
@@ -290,59 +233,9 @@ pub(crate) fn unix_ms_to_local_ymdh(unix_ms: u64, offset_min: i32) -> (i32, u8, 
     (y, m, d, hour)
 }
 
-/// Maps the local Windows timezone to an IANA timezone ID (falling back to `Etc/GMT±N` or `"UTC"`).
+/// Maps the local OS timezone to an IANA timezone ID (falling back to `Etc/GMT±N` or `"UTC"`).
 pub(crate) fn local_timezone_id() -> String {
-    let mut tzi = std::mem::MaybeUninit::<TimeZoneInformation>::zeroed();
-    // SAFETY: `tzi` points to a valid `TimeZoneInformation` struct sized for Win32 `GetTimeZoneInformation`.
-    let rc = unsafe { GetTimeZoneInformation(tzi.as_mut_ptr()) };
-    if rc == u32::MAX {
-        return "UTC".to_string();
-    }
-    // SAFETY: `GetTimeZoneInformation` initialized `tzi` when `rc != TIME_ZONE_ID_INVALID (0xFFFF_FFFF)`.
-    let tzi = unsafe { tzi.assume_init() };
-    let nul = tzi.standard_name.iter().position(|&c| c == 0).unwrap_or(tzi.standard_name.len());
-    let std_name = String::from_utf16_lossy(&tzi.standard_name[..nul]);
-    let mapped = match std_name.trim() {
-        "E. South America Standard Time" | "Hora oficial do Brasil" => Some("America/Sao_Paulo"),
-        "Argentina Standard Time" => Some("America/Buenos_Aires"),
-        "Eastern Standard Time" => Some("America/New_York"),
-        "Central Standard Time" => Some("America/Chicago"),
-        "Mountain Standard Time" => Some("America/Denver"),
-        "Pacific Standard Time" => Some("America/Los_Angeles"),
-        "GMT Standard Time" | "UTC" => Some("Europe/London"),
-        "W. Europe Standard Time" => Some("Europe/Berlin"),
-        "Romance Standard Time" => Some("Europe/Paris"),
-        "Central European Standard Time" => Some("Europe/Warsaw"),
-        "India Standard Time" => Some("Asia/Kolkata"),
-        "China Standard Time" => Some("Asia/Shanghai"),
-        "Singapore Standard Time" | "Malay Peninsula Standard Time" => Some("Asia/Singapore"),
-        "Tokyo Standard Time" => Some("Asia/Tokyo"),
-        "AUS Eastern Standard Time" => Some("Australia/Sydney"),
-        _ => None,
-    };
-    if let Some(iana) = mapped {
-        return iana.to_string();
-    }
-    let total_bias_min = match rc {
-        2 => tzi.bias.saturating_add(tzi.daylight_bias),
-        1 => tzi.bias.saturating_add(tzi.standard_bias),
-        _ => tzi.bias,
-    };
-    if total_bias_min == 0 {
-        return "UTC".to_string();
-    }
-    if total_bias_min % 60 == 0 {
-        let hrs = total_bias_min / 60;
-        if (-14..=12).contains(&hrs) {
-            // Note: IANA Etc/GMT uses POSIX sign convention (UTC-3 == Etc/GMT+3, UTC+2 == Etc/GMT-2).
-            return if hrs > 0 {
-                format!("Etc/GMT+{hrs}")
-            } else {
-                format!("Etc/GMT{hrs}")
-            };
-        }
-    }
-    "UTC".to_string()
+    crate::platform::local_timezone_id()
 }
 
 #[cfg(test)]

@@ -1,28 +1,22 @@
-use super::dpapi::{is_dpapi_blob, protect_config_secrets_for_disk, unprotect_config_secrets_in_memory};
+use super::dpapi::{
+    is_protected_secret_blob, protect_config_secrets_for_disk, unprotect_config_secrets_in_memory,
+};
 use super::AppConfig;
+use crate::platform;
+use crate::vault::{
+    is_encrypted_backup_json, is_vault_blob, seal_encrypted_backup_json,
+    unseal_encrypted_backup_json,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 use zeroize::Zeroize;
 
-const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
 const MAX_DEBUG_LOG_BYTES: u64 = 1_048_576;
-
-#[link(name = "kernel32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
-extern "system" {
-    fn MoveFileExW(lpExistingFileName: *const u16, lpNewFileName: *const u16, dwFlags: u32) -> i32;
-}
-
-fn os_str_wide(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
-}
 
 static CONFIG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -45,6 +39,7 @@ pub(crate) fn atomic_write_file(target: &Path, content: &[u8]) -> Result<(), Str
     let write_res: Result<(), String> = (|| {
         let mut f = std::fs::File::create(&tmp)
             .map_err(|e| format!("Failed to create temp file {}: {e}", tmp.display()))?;
+        platform::set_private_file_permissions(&tmp);
         f.write_all(content)
             .map_err(|e| format!("Failed to write temp file {}: {e}", tmp.display()))?;
         f.sync_all()
@@ -56,30 +51,9 @@ pub(crate) fn atomic_write_file(target: &Path, content: &[u8]) -> Result<(), Str
         return Err(e);
     }
 
-    let src_w = os_str_wide(tmp.as_os_str());
-    let dst_w = os_str_wide(target.as_os_str());
-    let mut moved = 0i32;
-    for attempt in 0..5 {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(20 * attempt));
-        }
-        moved = unsafe {
-            MoveFileExW(
-                src_w.as_ptr(),
-                dst_w.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        };
-        if moved != 0 {
-            break;
-        }
-    }
-    if moved == 0 {
+    if let Err(e) = platform::atomic_replace_file(&tmp, target) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!(
-            "Atomic replace (MoveFileExW) failed for {} after 5 retries.",
-            target.display()
-        ));
+        return Err(e);
     }
     Ok(())
 }
@@ -90,14 +64,26 @@ struct SavedConfigFingerprint {
     modified: Option<SystemTime>,
 }
 
-static SAVED_CONFIG_CACHE: OnceLock<Mutex<HashMap<PathBuf, SavedConfigFingerprint>>> = OnceLock::new();
+static SAVED_CONFIG_CACHE: OnceLock<Mutex<HashMap<PathBuf, SavedConfigFingerprint>>> =
+    OnceLock::new();
 
 fn saved_config_cache() -> &'static Mutex<HashMap<PathBuf, SavedConfigFingerprint>> {
     SAVED_CONFIG_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn config_has_unprotected_secret(raw: &AppConfig) -> bool {
-    let top_unprotected = [
+fn config_needs_secret_migration(raw: &AppConfig) -> bool {
+    let check = |s: &str| {
+        if s.is_empty() {
+            return false;
+        }
+        if platform::dpapi_available() {
+            // Migrate plaintext or legacy `dpapi:` secrets to `vault1:` EnvelopeV1 on next save.
+            !is_vault_blob(s)
+        } else {
+            !is_protected_secret_blob(s)
+        }
+    };
+    let top_needs = [
         raw.local_key.as_str(),
         raw.cloud_access_secret.as_str(),
         raw.wifi_password.as_str(),
@@ -106,12 +92,9 @@ fn config_has_unprotected_secret(raw: &AppConfig) -> bool {
         raw.qr_refresh_token.as_str(),
     ]
     .iter()
-    .any(|s| !s.is_empty() && !is_dpapi_blob(s));
-    let bulbs_unprotected = raw
-        .bulbs
-        .iter()
-        .any(|b| !b.local_key.is_empty() && !is_dpapi_blob(&b.local_key));
-    top_unprotected || bulbs_unprotected
+    .any(|s| check(s));
+    let bulbs_needs = raw.bulbs.iter().any(|b| check(&b.local_key));
+    top_needs || bulbs_needs
 }
 
 fn config_content_digest(cfg: &AppConfig) -> Option<[u8; 32]> {
@@ -128,14 +111,15 @@ fn file_stat_sig(p: &Path) -> Option<(u64, Option<SystemTime>)> {
 }
 
 pub fn try_load_config_from_path(p: &Path) -> Result<AppConfig, String> {
-    let text = std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
+    let text =
+        std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
     let clean = text.trim_start_matches('\u{FEFF}');
-    let mut cfg: AppConfig =
-        serde_json::from_str(clean).map_err(|e| format!("Invalid config JSON in {}: {e}", p.display()))?;
-    let needs_dpapi_migration = config_has_unprotected_secret(&cfg);
+    let mut cfg: AppConfig = serde_json::from_str(clean)
+        .map_err(|e| format!("Invalid config JSON in {}: {e}", p.display()))?;
+    let needs_migration = config_needs_secret_migration(&cfg);
     unprotect_config_secrets_in_memory(&mut cfg);
     if let Ok(mut cache) = saved_config_cache().lock() {
-        if !needs_dpapi_migration {
+        if !needs_migration {
             if let (Some(digest), Some((file_len, modified))) =
                 (config_content_digest(&cfg), file_stat_sig(p))
             {
@@ -166,7 +150,7 @@ pub fn save_config_to_path(p: &Path, cfg: &AppConfig) -> Result<(), String> {
     let mut normalized = cfg.clone();
     normalized.sync_active_to_bulbs();
     let digest_opt = config_content_digest(&normalized);
-    // Skip redundant DPAPI encryption + atomic SSD write when config & on-disk file are unchanged
+    // Skip redundant encryption + atomic SSD write when config & on-disk file are unchanged
     if let (Some(digest), Some((file_len, modified))) = (digest_opt, file_stat_sig(p)) {
         if let Ok(cache) = saved_config_cache().lock() {
             if let Some(prev) = cache.get(p) {
@@ -206,7 +190,7 @@ pub fn save_config_to_path(p: &Path, cfg: &AppConfig) -> Result<(), String> {
 /// (`cloud_access_secret`, `wifi_password`, `qr_access_token`, `qr_refresh_token`, `wifi_token`)
 /// are stripped while preserving all saved bulbs (`ip`, `device_id`, `local_key`, `ble_mac`,
 /// `DeviceProfile`), `custom_colors`, `transport`, `sync_transport`, and non-secret IDs.
-/// When `include_secrets` is `true`, secrets are written in portable plaintext (decrypted from DPAPI).
+/// When `include_secrets` is `true`, secrets are written in portable plaintext (decrypted from vault).
 pub fn export_config_to_path(p: &Path, cfg: &AppConfig, include_secrets: bool) -> Result<(), String> {
     let mut out = cfg.clone();
     out.sync_active_to_bulbs();
@@ -224,15 +208,33 @@ pub fn export_config_to_path(p: &Path, cfg: &AppConfig, include_secrets: bool) -
     res
 }
 
-/// Import and validate an `AppConfig` JSON file (accepting either portable plaintext or DPAPI-protected fields).
-pub fn import_config_from_path(p: &Path) -> Result<AppConfig, String> {
-    let text = std::fs::read_to_string(p)
-        .map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
-    let clean = text.trim_start_matches('\u{FEFF}');
-    let val: Value = serde_json::from_str(clean)
-        .map_err(|e| format!("Invalid JSON in {}: {e}", p.display()))?;
+/// Export FULL configuration (including all bulbs, `local_key`s, Cloud keys, and tokens) inside a
+/// portable cross-OS `EnvelopeV1` AES-256-GCM + PBKDF2-HMAC-SHA256 (600,000 iterations) encrypted file.
+/// Never writes any plaintext secret to disk!
+pub fn export_config_encrypted_to_path(
+    p: &Path,
+    cfg: &AppConfig,
+    passphrase: &str,
+) -> Result<(), String> {
+    if passphrase.is_empty() {
+        return Err("Passphrase cannot be empty for encrypted config export.".to_string());
+    }
+    let mut out = cfg.clone();
+    out.sync_active_to_bulbs();
+    unprotect_config_secrets_in_memory(&mut out);
+    let mut plain_json = serde_json::to_string(&out).map_err(|e| e.to_string())?;
+    let sealed_res = seal_encrypted_backup_json(&plain_json, passphrase);
+    plain_json.zeroize();
+    let sealed = sealed_res?;
+    atomic_write_file(p, sealed.as_bytes())
+}
+
+fn parse_and_validate_config_value(p: &Path, val: Value) -> Result<AppConfig, String> {
     let Some(obj) = val.as_object() else {
-        return Err(format!("Invalid config file {}: expected a JSON object.", p.display()));
+        return Err(format!(
+            "Invalid config file {}: expected a JSON object.",
+            p.display()
+        ));
     };
     const KNOWN_KEYS: &[&str] = &[
         "device_name",
@@ -266,6 +268,7 @@ pub fn import_config_from_path(p: &Path) -> Result<AppConfig, String> {
         "live_sync",
         "cloud_sources_synced",
         "energy_tariff_brl",
+        "energy_currency",
         "energy_monitoring",
         "theme",
         "cloud_sse_url",
@@ -280,6 +283,35 @@ pub fn import_config_from_path(p: &Path) -> Result<AppConfig, String> {
         .map_err(|e| format!("Failed to parse SmartBulb-LAN config: {e}"))?;
     unprotect_config_secrets_in_memory(&mut cfg);
     Ok(cfg)
+}
+
+/// Import and validate an `AppConfig` JSON file (accepting portable plaintext, `dpapi:`, `vault1:`,
+/// or passphrase-encrypted `EnvelopeV1` backup files when `passphrase` is provided).
+pub fn import_config_with_passphrase(
+    p: &Path,
+    passphrase: Option<&str>,
+) -> Result<AppConfig, String> {
+    let text =
+        std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
+    let clean = text.trim_start_matches('\u{FEFF}');
+    let val: Value = serde_json::from_str(clean)
+        .map_err(|e| format!("Invalid JSON in {}: {e}", p.display()))?;
+    if is_encrypted_backup_json(&val) {
+        let pass = passphrase.filter(|s| !s.is_empty()).ok_or_else(|| {
+            "This backup is encrypted (EnvelopeV1 AES-256-GCM). Provide --passphrase <passphrase> (or set SMARTBULB_BACKUP_PASSPHRASE) to decrypt."
+                .to_string()
+        })?;
+        let plain_json = unseal_encrypted_backup_json(&val, pass)?;
+        let inner: Value = serde_json::from_str(&plain_json)
+            .map_err(|e| format!("Decrypted backup JSON is malformed: {e}"))?;
+        return parse_and_validate_config_value(p, inner);
+    }
+    parse_and_validate_config_value(p, val)
+}
+
+/// Import and validate an `AppConfig` JSON file (accepting portable plaintext, `dpapi:`, or `vault1:` fields).
+pub fn import_config_from_path(p: &Path) -> Result<AppConfig, String> {
+    import_config_with_passphrase(p, None)
 }
 
 pub fn config_path() -> PathBuf {

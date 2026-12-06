@@ -270,153 +270,23 @@ fn validate_broadcast_ip(claimed_ip: &str, src_ip: &str) -> String {
     }
 }
 
-#[cfg(windows)]
-mod win_iphlpapi {
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub(super) struct MibIpAddrRow {
-        pub dw_addr: u32,
-        pub dw_index: u32,
-        pub dw_mask: u32,
-        pub dw_bcast_addr: u32,
-        pub dw_reasm_size: u32,
-        pub unused1: u16,
-        pub w_type: u16,
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub(super) struct MibIpNetRow {
-        pub dw_index: u32,
-        pub dw_phys_addr_len: u32,
-        pub b_phys_addr: [u8; 8],
-        pub dw_addr: u32,
-        pub dw_type: u32,
-    }
-
-    #[link(name = "iphlpapi")]
-    extern "system" {
-        pub(super) fn GetIpAddrTable(p_ip_addr_table: *mut u8, pdw_size: *mut u32, b_order: i32) -> u32;
-        pub(super) fn GetIpNetTable(p_ip_net_table: *mut u8, pdw_size: *mut u32, b_order: i32) -> u32;
-        pub(super) fn SendARP(dest_ip: u32, src_ip: u32, p_mac_addr: *mut [u8; 8], phy_addr_len: *mut u32) -> u32;
-    }
-}
-
-/// Enumerate active local IPv4 interface addresses natively via Windows `GetIpAddrTable`
-/// (zero external crates; discovers ANY home/office/hotspot subnet even under active VPNs!).
-#[cfg(windows)]
+/// Enumerate active local IPv4 interface addresses via the OS platform boundary
+/// (Windows `GetIpAddrTable` or Unix route probe; discovers local subnets even under VPNs).
 fn enumerate_windows_ipv4_adapters() -> Vec<Ipv4Addr> {
-    let mut out = Vec::new();
-    let mut size: u32 = 0;
-    // SAFETY: First call queries required buffer size; second call fills `buf` of exact `size`,
-    // and row reads are bounded by `max_rows = (buf.len() - 4) / size_of::<MibIpAddrRow>()`.
-    unsafe {
-        let _ = win_iphlpapi::GetIpAddrTable(std::ptr::null_mut(), &mut size, 0);
-        if !(4..=1024 * 1024).contains(&size) {
-            return out;
-        }
-        let mut buf = vec![0u8; size as usize];
-        if win_iphlpapi::GetIpAddrTable(buf.as_mut_ptr(), &mut size, 0) != 0 {
-            return out;
-        }
-        let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-        let row_sz = std::mem::size_of::<win_iphlpapi::MibIpAddrRow>();
-        let max_rows = (buf.len().saturating_sub(4)) / row_sz;
-        for i in 0..count.min(max_rows) {
-            let row = std::ptr::read_unaligned(
-                buf.as_ptr().add(4 + i * row_sz) as *const win_iphlpapi::MibIpAddrRow,
-            );
-            // MIB_IPADDR_DISCONNECTED (0x0008) | MIB_IPADDR_DELETED (0x0040)
-            if (row.w_type & 0x0048) != 0 {
-                continue;
-            }
-            let ip = Ipv4Addr::from(row.dw_addr.to_ne_bytes());
-            if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() && !ip.is_multicast() {
-                out.push(ip);
-            }
-        }
-    }
-    out
+    crate::platform::enumerate_local_ipv4_adapters()
 }
 
-#[cfg(not(windows))]
-fn enumerate_windows_ipv4_adapters() -> Vec<Ipv4Addr> {
-    Vec::new()
-}
-
-/// Read Windows's live IPv4 ARP cache (`GetIpNetTable` via `iphlpapi.dll`, zero external crates).
-#[cfg(windows)]
+/// Read the OS live IPv4 ARP cache (Windows `GetIpNetTable` or Linux `/proc/net/arp`).
 pub fn enumerate_windows_arp_table() -> Vec<(Ipv4Addr, String)> {
-    let mut out = Vec::new();
-    let mut size: u32 = 0;
-    // SAFETY: Buffer size queried first, capped at 4 MiB, and every unaligned row read is bounds-checked.
-    unsafe {
-        let _ = win_iphlpapi::GetIpNetTable(std::ptr::null_mut(), &mut size, 0);
-        if !(4..=4 * 1024 * 1024).contains(&size) {
-            return out;
-        }
-        let mut buf = vec![0u8; size as usize];
-        if win_iphlpapi::GetIpNetTable(buf.as_mut_ptr(), &mut size, 0) != 0 {
-            return out;
-        }
-        let count = u32::from_ne_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
-        let row_sz = std::mem::size_of::<win_iphlpapi::MibIpNetRow>();
-        let max_rows = (buf.len().saturating_sub(4)) / row_sz;
-        for i in 0..count.min(max_rows) {
-            let row = std::ptr::read_unaligned(
-                buf.as_ptr().add(4 + i * row_sz) as *const win_iphlpapi::MibIpNetRow,
-            );
-            // MIB_IPNET_TYPE_DYNAMIC (3) or STATIC (4) with 6-byte Ethernet MAC
-            if (row.dw_type == 3 || row.dw_type == 4) && row.dw_phys_addr_len == 6 {
-                let ip = Ipv4Addr::from(row.dw_addr.to_ne_bytes());
-                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast() && !ip.is_broadcast() {
-                    let b = &row.b_phys_addr;
-                    if b[0..6] != [0, 0, 0, 0, 0, 0] && b[0..6] != [0xFF; 6] {
-                        let mac = format!(
-                            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                            b[0], b[1], b[2], b[3], b[4], b[5]
-                        );
-                        out.push((ip, mac));
-                    }
-                }
-            }
-        }
-    }
-    out
+    crate::platform::enumerate_arp_table()
 }
 
-#[cfg(not(windows))]
-pub fn enumerate_windows_arp_table() -> Vec<(Ipv4Addr, String)> {
-    Vec::new()
-}
-
-/// Resolve the exact Layer-2 hardware MAC address for an IPv4 address on the local LAN via `SendARP`
-/// (works at Layer 2 even when Windows Firewall blocks 100% of UDP/TCP/ICMP!).
-#[cfg(windows)]
+/// Resolve the exact Layer-2 hardware MAC address for an IPv4 address on the local LAN
+/// (Windows `SendARP` bypassing Firewall, or Unix ARP table lookup).
 pub fn lookup_arp_mac_for_ip(ip: &str) -> Option<String> {
     let (host, _) = crate::config::parse_ip_and_port(ip, 6668);
     let parsed: Ipv4Addr = host.parse().ok()?;
-    if parsed.is_loopback() || parsed.is_unspecified() || parsed.is_multicast() {
-        return None;
-    }
-    let dest = u32::from_ne_bytes(parsed.octets());
-    let mut mac_buf = [0u8; 8];
-    let mut len: u32 = 6;
-    // SAFETY: `mac_buf` is an 8-byte aligned stack buffer and `len` starts at 6 (<= 8).
-    let rc = unsafe { win_iphlpapi::SendARP(dest, 0, &mut mac_buf as *mut [u8; 8], &mut len) };
-    if rc == 0 && len == 6 && mac_buf[0..6] != [0; 6] && mac_buf[0..6] != [0xFF; 6] {
-        Some(format!(
-            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-            mac_buf[0], mac_buf[1], mac_buf[2], mac_buf[3], mac_buf[4], mac_buf[5]
-        ))
-    } else {
-        None
-    }
-}
-
-#[cfg(not(windows))]
-pub fn lookup_arp_mac_for_ip(_ip: &str) -> Option<String> {
-    None
+    crate::platform::lookup_arp_mac_for_ip(parsed)
 }
 
 /// Resolve Cloud `wifi_mac` (exact) and/or `ble_mac` (`±2` last byte on Wi-Fi+BLE combo chips)

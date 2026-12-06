@@ -17,7 +17,7 @@ use smartbulb_lan::tuya_cloud;
 use smartbulb_lan::tuya_cloud_ext;
 use smartbulb_lan::tuya_lan;
 use smartbulb_lan::tuya_sharing::{self, QrSession};
-use smartbulb_lan::win32_ui;
+use smartbulb_lan::platform;
 use std::thread;
 use std::time::Duration;
 use transport::{
@@ -2215,35 +2215,76 @@ fn main() {
         })(),
         "export-config" => {
             if args.len() < 2 {
-                Err("Usage: export-config <output.json> [--include-secrets]".to_string())
+                Err("Usage: export-config <output.json> [--include-secrets | --encrypted [passphrase]]".to_string())
             } else {
                 let path = std::path::PathBuf::from(&args[1]);
                 let include_secrets = args.iter().skip(2).any(|a| a == "--include-secrets");
-                let cfg = load_config();
-                export_config_to_path(&path, &cfg, include_secrets).map(|_| {
-                    if include_secrets {
-                        println!(
-                            "Exported FULL portable config (WITH plaintext secrets — keep private!) to {}",
-                            path.display()
-                        );
+                let enc_pos = args.iter().skip(2).position(|a| a == "--encrypted" || a.starts_with("--encrypted="));
+                if include_secrets && enc_pos.is_some() {
+                    Err("Cannot combine --include-secrets with --encrypted (--encrypted already includes all secrets safely inside AES-256-GCM).".to_string())
+                } else if let Some(rel_idx) = enc_pos {
+                    let arg_idx = 2 + rel_idx;
+                    let inline_pass = if let Some(v) = args[arg_idx].strip_prefix("--encrypted=") {
+                        Some(v.to_string())
                     } else {
-                        println!(
-                            "Exported portable config (without passwords/tokens) to {}",
-                            path.display()
-                        );
+                        args.get(arg_idx + 1).cloned()
+                    };
+                    let pass_opt = inline_pass
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| std::env::var("SMARTBULB_BACKUP_PASSPHRASE").ok().filter(|s| !s.is_empty()));
+                    match pass_opt {
+                        None => Err("Encrypted export requires a passphrase: pass `--encrypted <passphrase>` or set SMARTBULB_BACKUP_PASSPHRASE.".to_string()),
+                        Some(pass) => {
+                            let cfg = load_config();
+                            export_config_encrypted_to_path(&path, &cfg, &pass).map(|_| {
+                                println!(
+                                    "Exported ENCRYPTED portable backup (EnvelopeV1 AES-256-GCM + PBKDF2-SHA256 600k) to {}",
+                                    path.display()
+                                );
+                            })
+                        }
                     }
-                })
+                } else {
+                    let cfg = load_config();
+                    export_config_to_path(&path, &cfg, include_secrets).map(|_| {
+                        if include_secrets {
+                            println!(
+                                "Exported FULL portable config (WITH plaintext secrets — keep private!) to {}",
+                                path.display()
+                            );
+                        } else {
+                            println!(
+                                "Exported portable config (without passwords/tokens) to {}",
+                                path.display()
+                            );
+                        }
+                    })
+                }
             }
         }
         "import-config" => {
             if args.len() < 2 {
-                Err("Usage: import-config <input.json>".to_string())
+                Err("Usage: import-config <input.json> [--passphrase <passphrase>]".to_string())
             } else {
                 let path = std::path::PathBuf::from(&args[1]);
-                import_config_from_path(&path).and_then(|imported| {
+                let mut pass: Option<String> = None;
+                let mut i = 2;
+                while i < args.len() {
+                    if let Some(v) = args[i].strip_prefix("--passphrase=") {
+                        pass = Some(v.to_string());
+                    } else if args[i] == "--passphrase" && i + 1 < args.len() {
+                        pass = Some(args[i + 1].clone());
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                let pass = pass
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| std::env::var("SMARTBULB_BACKUP_PASSPHRASE").ok().filter(|s| !s.is_empty()));
+                import_config_with_passphrase(&path, pass.as_deref()).and_then(|imported| {
                     save_config(&imported).map(|_| {
                         println!(
-                            "Imported configuration from {} -> saved to {} (secrets protected with Windows DPAPI).",
+                            "Imported configuration from {} -> saved to {} (secrets sealed with EnvelopeV1 vault).",
                             path.display(),
                             config_path().display()
                         );
@@ -2642,7 +2683,7 @@ fn main() {
                 | "sync-configs"
         )
     {
-        win32_ui::notify_running_gui_sync(false);
+        platform::notify_running_gui_sync(false);
     }
 
     if let Err(e) = res {

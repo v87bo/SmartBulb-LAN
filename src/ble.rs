@@ -1,23 +1,36 @@
 pub use crate::ap_provisioning::{
     provision_wifi_ap_hotspot, provision_wifi_ap_hotspot_detailed, provision_wifi_ap_over_tcp,
 };
+#[cfg(windows)]
 use crate::config::append_debug_log;
 use crate::util::{csprng_array, hex_upper, md5_16};
 use aes::cipher::{block_padding::NoPadding, BlockDecryptMut, BlockEncryptMut, KeyIvInit};
 use aes::Aes128;
 use serde_json::{Map, Value};
-use std::collections::{HashMap, VecDeque};
+#[cfg(windows)]
+use std::collections::HashMap;
+use std::collections::VecDeque;
+#[cfg(windows)]
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(windows)]
 use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
+#[cfg(windows)]
 use windows::Devices::Bluetooth::Advertisement::*;
+#[cfg(windows)]
 use windows::Devices::Bluetooth::{BluetoothAddressType, BluetoothCacheMode, BluetoothLEDevice};
+#[cfg(windows)]
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue,
     GattCommunicationStatus, GattDeviceService, GattValueChangedEventArgs, GattWriteOption,
 };
+#[cfg(windows)]
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
+#[cfg(windows)]
 use windows::Storage::Streams::{DataReader, DataWriter};
+#[cfg(windows)]
 use zeroize::Zeroizing;
 
 type Aes128CbcEnc = cbc::Encryptor<Aes128>;
@@ -442,6 +455,7 @@ pub fn parse_ble_hw_pid(hw: &str) -> Option<String> {
     None
 }
 
+#[cfg(windows)]
 fn parse_device_info_details(data: &[u8]) -> Vec<String> {
     let mut lines = Vec::new();
     lines.push(format!("  DEVICE_INFO len={} bytes", data.len()));
@@ -491,6 +505,7 @@ fn parse_device_info_details(data: &[u8]) -> Vec<String> {
 // BLE SCANNER (WINDOWS WINRT)
 // =========================================================================
 
+#[cfg(windows)]
 pub fn scan_ble_devices(duration_secs: u64) -> Result<Vec<BleDeviceInfo>, String> {
     let seen: Arc<Mutex<HashMap<u64, BleDeviceInfo>>> = Arc::new(Mutex::new(HashMap::new()));
     let seen_cb = seen.clone();
@@ -672,6 +687,7 @@ const BLE_MAX_PACKET_LEN: usize = 4096;
 const BLE_MAX_COMPLETED_QUEUE: usize = 64;
 const BLE_MAX_RAW_TRACE_CHUNKS: usize = 256;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 struct BleRxState {
     t0: Instant,
     buf: Vec<u8>,
@@ -681,6 +697,7 @@ struct BleRxState {
     raw_chunks: Vec<String>,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl BleRxState {
     fn new(t0: Instant) -> Self {
         Self {
@@ -739,6 +756,7 @@ impl BleRxState {
     }
 }
 
+#[cfg(windows)]
 enum BleReply {
     Decoded(DecodedBlePacket),
     EncryptedReply {
@@ -748,6 +766,7 @@ enum BleReply {
     },
 }
 
+#[cfg(windows)]
 struct TuyaBleGatt {
     t0: Instant,
     dev: BluetoothLEDevice,
@@ -760,6 +779,7 @@ struct TuyaBleGatt {
     trace: Vec<String>,
 }
 
+#[cfg(windows)]
 impl TuyaBleGatt {
     fn connect(mac: &str) -> Result<Self, String> {
         let addr = parse_mac(mac)?;
@@ -1126,6 +1146,7 @@ pub(crate) fn ble_debug_logging_enabled() -> bool {
         .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
+#[cfg(windows)]
 impl Drop for TuyaBleGatt {
     fn drop(&mut self) {
         let trace = self.drain_trace();
@@ -1148,6 +1169,7 @@ impl Drop for TuyaBleGatt {
 // BLE GATT DIAGNOSTIC PROBE
 // =========================================================================
 
+#[cfg(windows)]
 pub fn probe_ble_bulb(mac_opt: Option<&str>) -> (Option<BleDeviceInfo>, Vec<String>) {
     let mut logs = Vec::new();
     logs.push("=== DEEP BLE DIAGNOSTICS (Tuya-Compatible Smart Bulb) ===".to_string());
@@ -1329,6 +1351,7 @@ pub fn probe_ble_bulb(mac_opt: Option<&str>) -> (Option<BleDeviceInfo>, Vec<Stri
 // BLE WI-FI PROVISIONING (PRESERVES ALL STEP LOGS + PAIR + FLAG 0x0001!)
 // =========================================================================
 
+#[cfg(windows)]
 pub fn provision_wifi_over_ble(
     mac: &str,
     ssid: &str,
@@ -1646,6 +1669,7 @@ pub fn encode_ble_dps_v3(dps: &Map<String, Value>) -> Vec<u8> {
     out
 }
 
+#[cfg(windows)]
 struct AuthenticatedBleSession {
     gatt: TuyaBleGatt,
     login_key: Zeroizing<[u8; 16]>,
@@ -1654,6 +1678,7 @@ struct AuthenticatedBleSession {
     info_data: Vec<u8>,
 }
 
+#[cfg(windows)]
 impl AuthenticatedBleSession {
     fn connect(
         mac: &str,
@@ -1750,6 +1775,7 @@ impl AuthenticatedBleSession {
     }
 }
 
+#[cfg(windows)]
 pub fn ble_send_dps(
     mac: &str,
     device_id: &str,
@@ -1889,6 +1915,7 @@ pub fn decode_ble_dps_payload(cmd: u16, data: &[u8]) -> Map<String, Value> {
 }
 
 /// Query live DPs and hardware info directly from the bulb over Bluetooth LE (Tuya BLE v3/v4, 100% offline)!
+#[cfg(windows)]
 pub fn ble_query_dps(
     mac: &str,
     device_id: &str,
@@ -1975,6 +2002,7 @@ pub fn ble_query_dps(
 }
 
 /// Scan Bluetooth LE and automatically select the best Tuya bulb for pairing (preferring unbound bulbs in pairing mode).
+#[cfg(windows)]
 pub fn find_tuya_ble_bulb_for_pairing(preferred_mac: &str, duration_secs: u64) -> Result<BleDeviceInfo, String> {
     let devs = scan_ble_devices(duration_secs.clamp(2, 8))?;
     let pref = preferred_mac.trim();
@@ -1995,6 +2023,7 @@ pub fn find_tuya_ble_bulb_for_pairing(preferred_mac: &str, duration_secs: u64) -
 
 /// Unbind / reset the bulb directly over Bluetooth LE using official `tuya-ble-sdk` frames
 /// (`CMD_UNBIND 0x0005` / fallback `CMD_DEVICE_RESET 0x0006`), returning it to pairing mode.
+#[cfg(windows)]
 pub fn ble_unbind_device(
     mac: &str,
     device_id: &str,
@@ -2038,6 +2067,74 @@ pub fn ble_unbind_device(
             "Bulb did not confirm BLE unbind ({e}). Some Wi-Fi+BLE firmwares require unbinding via Tuya Developer Cloud or power-cycling 3x."
         )),
     }
+}
+
+#[cfg(not(windows))]
+pub fn scan_ble_devices(_duration_secs: u64) -> Result<Vec<BleDeviceInfo>, String> {
+    Err("Bluetooth LE GATT radio access requires Windows WinRT (use `--lan` or AP provisioning on Unix).".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn probe_ble_bulb(_mac_opt: Option<&str>) -> (Option<BleDeviceInfo>, Vec<String>) {
+    (
+        None,
+        vec!["BLE GATT probe requires Windows WinRT (Bluetooth radio backend not enabled on Unix).".to_string()],
+    )
+}
+
+#[cfg(not(windows))]
+pub fn provision_wifi_over_ble(
+    _mac: &str,
+    _ssid: &str,
+    _password: &str,
+    _token: &str,
+    _local_key: &str,
+    _uuid: &str,
+    _device_id: &str,
+) -> (bool, Vec<String>) {
+    (
+        false,
+        vec!["BLE Wi-Fi provisioning requires Windows WinRT (use `provision-ap` over Wi-Fi hotspot on Unix).".to_string()],
+    )
+}
+
+#[cfg(not(windows))]
+pub fn ble_send_dps(
+    _mac: &str,
+    _device_id: &str,
+    _uuid: &str,
+    _local_key: &str,
+    _dps: &Map<String, Value>,
+) -> Result<String, String> {
+    Err("Direct BLE GATT control requires Windows WinRT (use `--lan` on Unix).".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn ble_query_dps(
+    _mac: &str,
+    _device_id: &str,
+    _uuid: &str,
+    _local_key: &str,
+) -> Result<(Map<String, Value>, String), String> {
+    Err("Direct BLE GATT query requires Windows WinRT (use `--lan` on Unix).".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn find_tuya_ble_bulb_for_pairing(
+    _preferred_mac: &str,
+    _duration_secs: u64,
+) -> Result<BleDeviceInfo, String> {
+    Err("BLE bulb discovery requires Windows WinRT.".to_string())
+}
+
+#[cfg(not(windows))]
+pub fn ble_unbind_device(
+    _mac: &str,
+    _device_id: &str,
+    _uuid: &str,
+    _local_key: &str,
+) -> Result<String, String> {
+    Err("BLE unbind requires Windows WinRT.".to_string())
 }
 
 #[cfg(test)]

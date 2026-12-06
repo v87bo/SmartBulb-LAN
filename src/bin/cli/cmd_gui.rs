@@ -1,8 +1,13 @@
+#[cfg(windows)]
 use serde_json::{json, Value};
+#[cfg(windows)]
 use smartbulb_lan::win32_ui;
+#[cfg(windows)]
 use std::thread;
+#[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(windows)]
 fn send_agent_bridge_cmd(req: &Value) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
     let pipe_w = win32_ui::to_wide(win32_ui::AGENT_BRIDGE_PIPE_NAME);
@@ -31,6 +36,7 @@ fn send_agent_bridge_cmd(req: &Value) -> Result<Value, String> {
         .map_err(|e| format!("Invalid Agent Bridge JSON reply: {e}"))
 }
 
+#[cfg(windows)]
 pub(crate) fn handle_gui_command(args: &[String], json_mode: bool) -> Result<(), String> {
     let sub = args.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
     if sub.is_empty() || sub == "help" || sub == "-h" || sub == "--help" {
@@ -204,4 +210,9 @@ Real-time Win32 GUI Agent Vision & Mouse Bridge (local Named Pipe, zero TCP port
         println!("{}", serde_json::to_string(&resp).unwrap_or_default());
     }
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn handle_gui_command(_args: &[String], _json_mode: bool) -> Result<(), String> {
+    Err("Native Win32 GUI Agent Bridge (`gui`) is only available on Windows.".to_string())
 }

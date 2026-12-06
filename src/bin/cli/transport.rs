@@ -5,7 +5,7 @@ use smartbulb_lan::config::*;
 use smartbulb_lan::tuya_cloud;
 use smartbulb_lan::tuya_lan;
 use smartbulb_lan::tuya_sharing::{self, QrSession};
-use smartbulb_lan::win32_ui;
+use smartbulb_lan::platform;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::{Mutex, OnceLock};
@@ -351,7 +351,7 @@ where
     let targets = resolve_cli_targets(flags)?;
     if !flags.all_bulbs && targets.len() == 1 {
         let msg = run_one(&targets[0].1)?;
-        win32_ui::notify_running_gui_sync(true);
+        platform::notify_running_gui_sync(true);
         if flags.json_mode {
             println!("{}", json!({ "ok": true, "command": cmd_name, "bulb": targets[0].1.device_name, "message": msg }));
         } else {
@@ -373,7 +373,7 @@ where
     let total = results.len();
     let ok_cnt = results.iter().filter(|(_, _, _, r)| r.is_ok()).count();
     if ok_cnt > 0 {
-        win32_ui::notify_running_gui_sync(true);
+        platform::notify_running_gui_sync(true);
     }
     if flags.json_mode {
         let items: Vec<Value> = results

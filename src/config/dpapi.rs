@@ -1,51 +1,27 @@
 use super::AppConfig;
+use crate::platform;
 use crate::util::{base64_decode, base64_encode};
+use crate::vault::{is_vault_blob, vault_seal_dpapi, vault_seal_passphrase, vault_unseal_auto};
 use std::collections::HashMap;
-use std::ffi::c_void;
-use std::ptr;
 use zeroize::Zeroize;
 
 pub(super) const DPAPI_PREFIX: &str = "dpapi:";
 const DPAPI_ENTROPY: &[u8] = b"SmartBulb-LAN/dpapi/v1";
-const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
-
-#[repr(C)]
-struct DataBlob {
-    cb_data: u32,
-    pb_data: *mut u8,
-}
-
-#[link(name = "crypt32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
-extern "system" {
-    fn CryptProtectData(
-        pDataIn: *const DataBlob,
-        szDataDescr: *const u16,
-        pOptionalEntropy: *const DataBlob,
-        pvReserved: *mut c_void,
-        pPromptStruct: *mut c_void,
-        dwFlags: u32,
-        pDataOut: *mut DataBlob,
-    ) -> i32;
-    fn CryptUnprotectData(
-        pDataIn: *const DataBlob,
-        ppszDataDescr: *mut *mut u16,
-        pOptionalEntropy: *const DataBlob,
-        pvReserved: *mut c_void,
-        pPromptStruct: *mut c_void,
-        dwFlags: u32,
-        pDataOut: *mut DataBlob,
-    ) -> i32;
-}
-
-#[link(name = "kernel32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
-extern "system" {
-    fn LocalFree(hMem: *mut c_void) -> *mut c_void;
-}
 
 pub(super) fn is_dpapi_blob(s: &str) -> bool {
     s.strip_prefix(DPAPI_PREFIX)
         .and_then(|b64| base64_decode(b64).ok())
         .is_some_and(|ct| ct.len() >= 32)
+}
+
+pub(super) fn is_protected_secret_blob(s: &str) -> bool {
+    is_vault_blob(s) || is_dpapi_blob(s)
+}
+
+fn env_vault_passphrase() -> Option<String> {
+    std::env::var("SMARTBULB_VAULT_PASSPHRASE")
+        .ok()
+        .filter(|s| !s.is_empty())
 }
 
 /// Protect a sensitive string using Windows native DPAPI (CurrentUser scope, AES-256).
@@ -55,45 +31,7 @@ pub fn dpapi_protect_secret(plain: &str) -> Result<String, String> {
     if plain.is_empty() || is_dpapi_blob(plain) {
         return Ok(plain.to_string());
     }
-    let mut in_bytes = plain.as_bytes().to_vec();
-    let mut entropy = DPAPI_ENTROPY.to_vec();
-    let in_blob = DataBlob {
-        cb_data: in_bytes.len() as u32,
-        pb_data: in_bytes.as_mut_ptr(),
-    };
-    let ent_blob = DataBlob {
-        cb_data: entropy.len() as u32,
-        pb_data: entropy.as_mut_ptr(),
-    };
-    let mut out_blob = DataBlob {
-        cb_data: 0,
-        pb_data: ptr::null_mut(),
-    };
-    let ok = unsafe {
-        CryptProtectData(
-            &in_blob,
-            ptr::null(),
-            &ent_blob,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out_blob,
-        )
-    };
-    in_bytes.zeroize();
-    entropy.zeroize();
-    if ok == 0 || out_blob.pb_data.is_null() || out_blob.cb_data == 0 {
-        if !out_blob.pb_data.is_null() {
-            unsafe {
-                LocalFree(out_blob.pb_data as *mut c_void);
-            }
-        }
-        return Err("Windows DPAPI CryptProtectData failed; refusing to write plaintext secret to disk.".to_string());
-    }
-    let ct = unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec() };
-    unsafe {
-        LocalFree(out_blob.pb_data as *mut c_void);
-    }
+    let ct = platform::dpapi_protect_bytes(plain.as_bytes(), DPAPI_ENTROPY)?;
     Ok(format!("{DPAPI_PREFIX}{}", base64_encode(&ct)))
 }
 
@@ -110,47 +48,9 @@ fn dpapi_unprotect_secret_checked(stored: &str) -> Result<String, String> {
     if ct.is_empty() {
         return Err(stored.to_string());
     }
-    let mut entropy = DPAPI_ENTROPY.to_vec();
-    let in_blob = DataBlob {
-        cb_data: ct.len() as u32,
-        pb_data: ct.as_mut_ptr(),
-    };
-    let ent_blob = DataBlob {
-        cb_data: entropy.len() as u32,
-        pb_data: entropy.as_mut_ptr(),
-    };
-    let mut out_blob = DataBlob {
-        cb_data: 0,
-        pb_data: ptr::null_mut(),
-    };
-    let ok = unsafe {
-        CryptUnprotectData(
-            &in_blob,
-            ptr::null_mut(),
-            &ent_blob,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out_blob,
-        )
-    };
+    let plain_res = platform::dpapi_unprotect_bytes(&ct, DPAPI_ENTROPY);
     ct.zeroize();
-    entropy.zeroize();
-    if ok == 0 || out_blob.pb_data.is_null() {
-        if !out_blob.pb_data.is_null() {
-            unsafe {
-                LocalFree(out_blob.pb_data as *mut c_void);
-            }
-        }
-        return Err(stored.to_string());
-    }
-    let plain_bytes = unsafe {
-        let slice = std::slice::from_raw_parts_mut(out_blob.pb_data, out_blob.cb_data as usize);
-        let copy = slice.to_vec();
-        slice.zeroize();
-        LocalFree(out_blob.pb_data as *mut c_void);
-        copy
-    };
+    let plain_bytes = plain_res.map_err(|_| stored.to_string())?;
     String::from_utf8(plain_bytes).map_err(|e| {
         let mut raw_bad = e.into_bytes();
         raw_bad.zeroize();
@@ -165,6 +65,38 @@ pub fn dpapi_unprotect_secret(stored: &str) -> String {
     dpapi_unprotect_secret_checked(stored).unwrap_or_default()
 }
 
+fn protect_secret_for_field(plain: &str, field_key: &str) -> Result<String, String> {
+    if plain.is_empty() || is_vault_blob(plain) {
+        return Ok(plain.to_string());
+    }
+    if platform::dpapi_available() {
+        // Windows: seal every secret into EnvelopeV1 (AES-256-GCM + field AAD + DPAPI-wrapped 256-bit DEK).
+        // Fails closed if DPAPI fails — never silently writes plaintext secrets to disk.
+        vault_seal_dpapi(plain, field_key)
+    } else if let Some(pass) = env_vault_passphrase() {
+        // Headless Unix/macOS with passphrase vault enabled: seal via PBKDF2-SHA256 600k.
+        vault_seal_passphrase(plain, &pass, field_key)
+    } else {
+        // Unix without DPAPI or passphrase: file permissions are locked to 0600 by platform::atomic_replace_file.
+        Ok(plain.to_string())
+    }
+}
+
+fn unprotect_secret_for_field_checked(stored: &str, field_key: &str) -> Result<String, String> {
+    if stored.is_empty() {
+        return Ok(String::new());
+    }
+    if is_vault_blob(stored) {
+        let pass = env_vault_passphrase();
+        return vault_unseal_auto(stored, field_key, pass.as_deref())
+            .map_err(|_| stored.to_string());
+    }
+    if is_dpapi_blob(stored) {
+        return dpapi_unprotect_secret_checked(stored);
+    }
+    Ok(stored.to_string())
+}
+
 fn protect_field_with_preservation(
     val: &str,
     field_key: &'static str,
@@ -176,13 +108,14 @@ fn protect_field_with_preservation(
         }
         return Ok(String::new());
     }
-    dpapi_protect_secret(val)
+    protect_secret_for_field(val, field_key)
 }
 
 pub(super) fn protect_config_secrets_for_disk(cfg: &AppConfig) -> Result<AppConfig, String> {
     let mut disk = cfg.clone();
     disk.sync_active_to_bulbs();
-    disk.local_key = protect_field_with_preservation(&disk.local_key, "local_key", &disk.preserved_dpapi_blobs)?;
+    disk.local_key =
+        protect_field_with_preservation(&disk.local_key, "local_key", &disk.preserved_dpapi_blobs)?;
     disk.cloud_access_secret = protect_field_with_preservation(
         &disk.cloud_access_secret,
         "cloud_access_secret",
@@ -214,7 +147,7 @@ pub(super) fn protect_config_secrets_for_disk(cfg: &AppConfig) -> Result<AppConf
                 b.local_key = b.preserved_local_key_dpapi.clone();
             }
         } else {
-            b.local_key = dpapi_protect_secret(&b.local_key)?;
+            b.local_key = protect_secret_for_field(&b.local_key, "bulb.local_key")?;
         }
     }
     Ok(disk)
@@ -225,7 +158,7 @@ fn unprotect_field_with_preservation(
     field_key: &'static str,
     preserved: &mut HashMap<&'static str, String>,
 ) {
-    match dpapi_unprotect_secret_checked(field) {
+    match unprotect_secret_for_field_checked(field, field_key) {
         Ok(plain) => {
             field.zeroize();
             *field = plain;
@@ -241,14 +174,22 @@ fn unprotect_field_with_preservation(
 pub(super) fn unprotect_config_secrets_in_memory(cfg: &mut AppConfig) {
     let mut preserved = std::mem::take(&mut cfg.preserved_dpapi_blobs);
     unprotect_field_with_preservation(&mut cfg.local_key, "local_key", &mut preserved);
-    unprotect_field_with_preservation(&mut cfg.cloud_access_secret, "cloud_access_secret", &mut preserved);
+    unprotect_field_with_preservation(
+        &mut cfg.cloud_access_secret,
+        "cloud_access_secret",
+        &mut preserved,
+    );
     unprotect_field_with_preservation(&mut cfg.wifi_password, "wifi_password", &mut preserved);
     unprotect_field_with_preservation(&mut cfg.wifi_token, "wifi_token", &mut preserved);
     unprotect_field_with_preservation(&mut cfg.qr_access_token, "qr_access_token", &mut preserved);
-    unprotect_field_with_preservation(&mut cfg.qr_refresh_token, "qr_refresh_token", &mut preserved);
+    unprotect_field_with_preservation(
+        &mut cfg.qr_refresh_token,
+        "qr_refresh_token",
+        &mut preserved,
+    );
     cfg.preserved_dpapi_blobs = preserved;
     for b in &mut cfg.bulbs {
-        match dpapi_unprotect_secret_checked(&b.local_key) {
+        match unprotect_secret_for_field_checked(&b.local_key, "bulb.local_key") {
             Ok(plain) => {
                 b.local_key.zeroize();
                 b.local_key = plain;

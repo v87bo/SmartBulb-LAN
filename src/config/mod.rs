@@ -1504,6 +1504,7 @@ mod tests {
         assert_eq!(cfg.local_key, "0123456789abcdef");
     }
 
+    #[cfg(windows)]
     #[test]
     fn test_dpapi_secret_protection_roundtrip() {
         assert_eq!(dpapi_protect_secret("").unwrap(), "");
@@ -1550,13 +1551,16 @@ mod tests {
 
         save_config_to_path(&path, &cfg).expect("atomic save should succeed");
         let raw_disk = std::fs::read_to_string(&path).expect("saved JSON readable");
-        assert!(!raw_disk.contains("0123456789abcdef"));
-        assert!(!raw_disk.contains("my_dev_secret_xyz"));
-        assert!(!raw_disk.contains("my_wifi_password_99"));
-        assert!(!raw_disk.contains("USpairToken9999"));
-        assert!(!raw_disk.contains("qr_tok_access_123"));
-        assert!(!raw_disk.contains("qr_tok_refresh_456"));
-        assert!(raw_disk.contains("\"dpapi:"));
+        #[cfg(windows)]
+        {
+            assert!(!raw_disk.contains("0123456789abcdef"));
+            assert!(!raw_disk.contains("my_dev_secret_xyz"));
+            assert!(!raw_disk.contains("my_wifi_password_99"));
+            assert!(!raw_disk.contains("USpairToken9999"));
+            assert!(!raw_disk.contains("qr_tok_access_123"));
+            assert!(!raw_disk.contains("qr_tok_refresh_456"));
+            assert!(raw_disk.contains("\"vault1:"));
+        }
 
         let loaded = load_config_from_path(&path);
         assert_eq!(loaded.ip, "192.168.1.99");
@@ -1635,6 +1639,86 @@ mod tests {
 
     #[test]
     #[allow(clippy::field_reassign_with_default)]
+    fn test_encrypted_backup_export_and_import_roundtrip() {
+        let mut p_enc = std::env::temp_dir();
+        p_enc.push(format!("smartbulb_export_enc_{}.json", std::process::id()));
+
+        let mut cfg = AppConfig::default();
+        cfg.device_name = "Studio".to_string();
+        cfg.ip = "192.168.1.42".to_string();
+        cfg.device_id = "dev_enc_01".to_string();
+        cfg.local_key = "0123456789abcdef".to_string();
+        cfg.cloud_access_secret = "super_cloud_secret".to_string();
+        cfg.wifi_password = "super_wifi_pass".to_string();
+
+        assert!(export_config_encrypted_to_path(&p_enc, &cfg, "").is_err());
+        export_config_encrypted_to_path(&p_enc, &cfg, "VaultBackupPass#2026").expect("encrypted export ok");
+        let raw = std::fs::read_to_string(&p_enc).unwrap();
+        assert!(raw.contains("smartbulb-lan-encrypted-backup"));
+        assert!(!raw.contains("0123456789abcdef"));
+        assert!(!raw.contains("super_cloud_secret"));
+        assert!(!raw.contains("super_wifi_pass"));
+
+        // Importing without passphrase or with wrong passphrase must fail cleanly
+        assert!(import_config_from_path(&p_enc).is_err());
+        assert!(import_config_with_passphrase(&p_enc, Some("wrong")).is_err());
+
+        // Importing with right passphrase restores every field & secret
+        let restored = import_config_with_passphrase(&p_enc, Some("VaultBackupPass#2026"))
+            .expect("encrypted import ok");
+        assert_eq!(restored.device_name, "Studio");
+        assert_eq!(restored.local_key, "0123456789abcdef");
+        assert_eq!(restored.cloud_access_secret, "super_cloud_secret");
+        assert_eq!(restored.wifi_password, "super_wifi_pass");
+        let _ = std::fs::remove_file(&p_enc);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn test_legacy_dpapi_config_auto_migrates_to_vault1_on_save() {
+        let mut p_leg = std::env::temp_dir();
+        p_leg.push(format!("smartbulb_legacy_dpapi_{}.json", std::process::id()));
+
+        let mut raw_cfg = AppConfig::default();
+        raw_cfg.ip = "192.168.1.55".to_string();
+        raw_cfg.device_id = "dev_legacy_01".to_string();
+        raw_cfg.local_key = dpapi_protect_secret("abcdef0123456789").unwrap();
+        raw_cfg.cloud_access_secret = dpapi_protect_secret("legacy_cloud_secret").unwrap();
+        raw_cfg.bulbs = vec![BulbEntry {
+            name: "Legacy Bulb".to_string(),
+            ip: "192.168.1.55".to_string(),
+            device_id: "dev_legacy_01".to_string(),
+            local_key: dpapi_protect_secret("abcdef0123456789").unwrap(),
+            ..BulbEntry::default()
+        }];
+        let legacy_json = serde_json::to_string_pretty(&raw_cfg).unwrap();
+        assert!(legacy_json.contains("\"dpapi:"));
+        std::fs::write(&p_leg, legacy_json).unwrap();
+
+        // 1. Load seamlessly decrypts legacy dpapi: secrets
+        let loaded = try_load_config_from_path(&p_leg).expect("legacy load ok");
+        assert_eq!(loaded.local_key, "abcdef0123456789");
+        assert_eq!(loaded.cloud_access_secret, "legacy_cloud_secret");
+        assert_eq!(loaded.bulbs[0].local_key, "abcdef0123456789");
+
+        // 2. Saving upgrades disk representation automatically from dpapi: -> vault1: EnvelopeV1!
+        save_config_to_path(&p_leg, &loaded).expect("migration save ok");
+        let upgraded_disk = std::fs::read_to_string(&p_leg).unwrap();
+        assert!(upgraded_disk.contains("\"vault1:"));
+        assert!(!upgraded_disk.contains("\"dpapi:"));
+        assert!(!upgraded_disk.contains("abcdef0123456789"));
+        assert!(!upgraded_disk.contains("legacy_cloud_secret"));
+
+        // 3. Reloading upgraded vault1: file recovers exact secrets
+        let reloaded = try_load_config_from_path(&p_leg).expect("vault1 reload ok");
+        assert_eq!(reloaded.local_key, "abcdef0123456789");
+        assert_eq!(reloaded.cloud_access_secret, "legacy_cloud_secret");
+        let _ = std::fs::remove_file(&p_leg);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn test_save_config_deduplicates_identical_writes_and_migrates_plaintext() {
         let mut path = std::env::temp_dir();
         path.push(format!("smartbulb_dedup_test_{}.json", std::process::id()));
@@ -1645,15 +1729,17 @@ mod tests {
         cfg.local_key = "fedcba9876543210".to_string();
         cfg.cloud_access_secret = "plain_secret_before_dpapi".to_string();
 
-        // 1. First save writes DPAPI-encrypted JSON
+        // 1. First save writes EnvelopeV1 (`vault1:`) encrypted JSON on Windows
         save_config_to_path(&path, &cfg).expect("first save ok");
         let bytes1 = std::fs::read(&path).unwrap();
         let text1 = String::from_utf8(bytes1.clone()).unwrap();
-        assert!(text1.contains("dpapi:"));
+        #[cfg(windows)]
+        assert!(text1.contains("vault1:"));
+        #[cfg(windows)]
         assert!(!text1.contains("plain_secret_before_dpapi"));
 
-        // 2. Identical second save skips DPAPI & SSD rewrite -> file bytes remain 100% identical!
-        // (DPAPI uses a random salt per call, so any actual rewrite would produce different bytes.)
+        // 2. Identical second save skips encryption & SSD rewrite -> file bytes remain 100% identical!
+        // (EnvelopeV1 uses random DEK + nonce per call, so any actual rewrite would produce different bytes.)
         save_config_to_path(&path, &cfg).expect("dedup save ok");
         let bytes2 = std::fs::read(&path).unwrap();
         assert_eq!(bytes1, bytes2);
@@ -1673,8 +1759,11 @@ mod tests {
         assert_eq!(loaded.cloud_access_secret, "plain_secret_before_dpapi");
         save_config_to_path(&path, &loaded).expect("dpapi migration save ok");
         let migrated = std::fs::read_to_string(&path).unwrap();
-        assert!(migrated.contains("dpapi:"));
-        assert!(!migrated.contains("plain_secret_before_dpapi"));
+        #[cfg(windows)]
+        {
+            assert!(migrated.contains("vault1:"));
+            assert!(!migrated.contains("plain_secret_before_dpapi"));
+        }
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("json.tmp"));
@@ -1766,13 +1855,16 @@ mod tests {
         assert_eq!(cfg.device_name, "Main Lounge");
         assert_eq!(cfg.bulbs[1].name, "Main Lounge");
 
-        // 3. Save encrypts ALL bulbs' local_keys with DPAPI on disk, and reload decrypts all cleanly
+        // 3. Save encrypts ALL bulbs' local_keys with EnvelopeV1 (`vault1:`) on Windows, and reload decrypts all cleanly
         cfg.control_all_bulbs = true;
         save_config_to_path(&legacy_path, &cfg).expect("multi-bulb save ok");
         let raw = std::fs::read_to_string(&legacy_path).unwrap();
-        assert!(!raw.contains("0123456789abcdef"));
-        assert!(!raw.contains("fedcba9876543210"));
-        assert!(raw.contains("dpapi:"));
+        #[cfg(windows)]
+        {
+            assert!(!raw.contains("0123456789abcdef"));
+            assert!(!raw.contains("fedcba9876543210"));
+            assert!(raw.contains("vault1:"));
+        }
 
         let mut reloaded = load_config_from_path(&legacy_path);
         assert_eq!(reloaded.bulbs.len(), 2);

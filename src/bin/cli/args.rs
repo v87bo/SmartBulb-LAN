@@ -73,8 +73,8 @@ Discovery & setup:
                                                Fetch Device ID & Local Key via official OpenAPI (keys redacted by default)
   cloud-token [ble|ap]                         Generate phone-free Wi-Fi pairing token via official OpenAPI
   config <ip> <dev_id> <key16> [proto] [auto|lan|qr|dev|ble] [ble_mac]
-  export-config <file.json> [--include-secrets] Export portable JSON backup (strips secrets by default)
-  import-config <file.json>                    Import JSON backup (re-encrypts secrets with Windows DPAPI)
+  export-config <file.json> [--include-secrets | --encrypted [pass]]  Export portable JSON or AES-256-GCM encrypted backup
+  import-config <file.json> [--passphrase <pass>]  Import JSON or encrypted backup (re-seals secrets into EnvelopeV1 vault)
   gui <launch|ping|look|click-xy|click|set-slider|select|type|open|close|show|hide|wait-idle|dialog> ...
                                                Real-time Win32 GUI vision (PNG) & mouse/keyboard bridge (--agent-bridge)
   about | version | --version | -v             Show version, program metadata, config path & license info
@@ -130,10 +130,13 @@ pub(crate) fn parse_cli_flags(raw_args: Vec<String>) -> ParsedCliFlags {
         } else {
             let cmd = args[0].to_ascii_lowercase();
             // Accept trailing flags on commands that don't take arbitrary user text/passwords as trailing args.
-            let allows_trailing_flags = !matches!(
-                cmd.as_str(),
-                "pair-ble" | "provision-ble" | "provision-ap" | "cloud-setup" | "qr-login" | "dp"
-            ) && !(cmd == "gui" && args.get(1).is_some_and(|s| s.eq_ignore_ascii_case("type")));
+            let prev_is_passphrase = args.last().is_some_and(|p| p == "--encrypted" || p == "--passphrase");
+            let allows_trailing_flags = !prev_is_passphrase
+                && !matches!(
+                    cmd.as_str(),
+                    "pair-ble" | "provision-ble" | "provision-ap" | "cloud-setup" | "qr-login" | "dp"
+                )
+                && !(cmd == "gui" && args.get(1).is_some_and(|s| s.eq_ignore_ascii_case("type")));
             if allows_trailing_flags {
                 if a == "--json" {
                     json_mode = true;
@@ -274,6 +277,16 @@ mod tests {
         ]);
         assert!(!f4.json_mode);
         assert_eq!(f4.args, vec!["status", "--json"]);
+
+        // Passphrase equal to "--json" after `--encrypted` or `--passphrase` must NOT be stripped!
+        let f5 = parse_cli_flags(vec![
+            "export-config".to_string(),
+            "vault.json".to_string(),
+            "--encrypted".to_string(),
+            "--json".to_string(),
+        ]);
+        assert!(!f5.json_mode);
+        assert_eq!(f5.args, vec!["export-config", "vault.json", "--encrypted", "--json"]);
     }
 
     #[test]
