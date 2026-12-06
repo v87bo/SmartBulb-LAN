@@ -1,0 +1,56 @@
+[package]
+name = "smartbulb-lan"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+authors = ["Jaefferson"]
+license = "MIT"
+repository = "https://github.com/Jaefferson/smartbulb-lan"
+description = "Native Windows Rust controller for Tuya-compatible Wi-Fi & BLE smart bulbs — fast local LAN (v3.3/3.4/3.5), official BYOK Cloud OpenAPI, and Bluetooth LE GATT."
+keywords = ["smart-bulb", "tuya", "iot", "lan", "windows"]
+categories = ["hardware-support", "command-line-utilities", "gui"]
+
+[lib]
+name = "smartbulb_lan"
+path = "src/lib.rs"
+
+[[bin]]
+name = "SmartBulbLAN"
+path = "src/bin/gui.rs"
+
+[[bin]]
+name = "SmartBulbLAN-CLI"
+path = "src/bin/cli/main.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+cbc = { version = "0.1", features = ["alloc"] }
+ecb = { version = "0.1", features = ["alloc"] }
+md-5 = "0.10"
+sha2 = "0.10"
+hmac = "0.12"
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithmetic"] }
+getrandom = "0.2"
+rand_core = { version = "0.6", features = ["getrandom"] }
+subtle = "2"
+zeroize = "1"
+crc32fast = "1.4"
+qrcode = { version = "0.14", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Storage_Streams",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

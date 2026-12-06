@@ -1,0 +1,13 @@
+# Normalize text line endings across Windows, Linux, and macOS
+* text=auto eol=lf
+
+# Windows batch / PowerShell scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.ico binary
+*.exe binary
+*.pdb binary
+*.zip binary

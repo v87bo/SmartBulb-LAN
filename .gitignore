@@ -1,0 +1,26 @@
+# Rust build outputs
+/target/
+/dist/
+/backups/
+
+# Local user secrets, device keys, backups & logs (NEVER commit!)
+smartbulb_config.json
+*config*.json
+smartbulb_backup.json
+smartbulb_full.json
+smartbulb_*.json
+ui_audit_report.json
+*.tmp
+*.log
+*.log.old
+
+# Compiled Windows binaries & archives (publish via GitHub Releases)
+*.exe
+*.pdb
+*.zip
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

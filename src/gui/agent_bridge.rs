@@ -1,0 +1,1378 @@
+//! Opt-in local Win32 Agent Vision & Control Bridge (`SmartBulbLAN.exe --agent-bridge`).
+//!
+//! Enables AI agents and local accessibility/automation scripts to **see** any open
+//! SmartBulb-LAN window as a lossless pixel-accurate PNG (`PrintWindow` with automatic
+//! visual redaction of sensitive fields) AND **operate** real Win32 controls by `(x, y)`
+//! coordinates, button label/ID, slider, combo box, or text input — strictly over a local
+//! Windows Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`, zero TCP ports, zero external crates).
+
+use super::*;
+use serde_json::{json, Value};
+use std::collections::VecDeque;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{mpsc, Arc};
+
+pub fn parse_agent_bridge_arg<I>(args: I) -> bool
+where
+    I: IntoIterator<Item = String>,
+{
+    args.into_iter()
+        .any(|a| a == "--agent-bridge" || a == "--agent-vision")
+}
+
+struct PendingPngCapture {
+    cw: i32,
+    ch: i32,
+    bgra: Vec<u8>,
+    out_path: PathBuf,
+    display_path: String,
+}
+
+struct AgentReply {
+    json: Value,
+    pending_png: Option<PendingPngCapture>,
+}
+
+struct AgentDispatch {
+    req: Value,
+    reply_tx: mpsc::SyncSender<AgentReply>,
+    cancelled: Arc<AtomicBool>,
+}
+
+static AGENT_QUEUE: OnceLock<Mutex<VecDeque<AgentDispatch>>> = OnceLock::new();
+static G_AGENT_STOP: AtomicBool = AtomicBool::new(false);
+static G_AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn agent_queue() -> &'static Mutex<VecDeque<AgentDispatch>> {
+    AGENT_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+pub(super) fn stop_agent_bridge() {
+    G_AGENT_STOP.store(true, Ordering::Release);
+    // Wake a blocked ConnectNamedPipe by briefly touching the local pipe if active
+    if G_AGENT_RUNNING.load(Ordering::Acquire) {
+        let _ = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(AGENT_BRIDGE_PIPE_NAME);
+    }
+}
+
+/// Validates that an agent-requested PNG screenshot path is strictly a local `.png` file
+/// (rejecting UNC/device paths, `..` traversal, symlinks/reparse points, and system folders).
+pub(super) fn validate_safe_png_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Invalid png_path: path is empty or contains NUL.".to_string());
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err("Invalid png_path: UNC and Win32 device paths are not allowed.".to_string());
+    }
+    let p = Path::new(trimmed);
+    for comp in p.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err("Invalid png_path: parent directory traversal ('..') is not allowed.".to_string());
+        }
+    }
+    let is_png = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if !is_png {
+        return Err("Invalid png_path: output file must have a '.png' extension.".to_string());
+    }
+    let resolved = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("Failed to resolve current directory: {e}"))?
+            .join(p)
+    };
+    let lower = resolved.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    for blocked in ["\\windows\\", "\\program files\\", "\\program files (x86)\\", "\\programdata\\"] {
+        if lower.contains(blocked) {
+            return Err(format!("Refused to write PNG inside protected system path: {}", resolved.display()));
+        }
+    }
+    // Reject symlinks/junctions on the target itself or any existing parent directory.
+    let mut probe = Some(resolved.as_path());
+    while let Some(cur) = probe {
+        if let Ok(meta) = std::fs::symlink_metadata(cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!("Refused to write PNG through symlink/reparse point: {}", cur.display()));
+            }
+        }
+        probe = cur.parent();
+    }
+    Ok(resolved)
+}
+
+/// Spawns the local Named Pipe listener thread (owner-only DACL, `FILE_FLAG_FIRST_PIPE_INSTANCE`,
+/// `PIPE_REJECT_REMOTE_CLIENTS`, single persistent pipe instance).
+/// Every command is marshaled onto the Win32 GUI thread via `WM_APP_AGENT_CMD` so GDI and
+/// thread-local `UI` state are always accessed safely, while PNG encoding/disk I/O run off-thread.
+pub(super) fn start_agent_bridge(main_hwnd: HWND) {
+    if G_AUDIT_MODE.load(Ordering::Relaxed) || main_hwnd.is_null() {
+        return;
+    }
+    if G_AGENT_RUNNING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    G_AGENT_STOP.store(false, Ordering::Release);
+    let hwnd_raw = main_hwnd as usize;
+
+    thread::spawn(move || {
+        let pipe_w = to_wide(AGENT_BRIDGE_PIPE_NAME);
+        // Restrict pipe access strictly to Owner Rights (current user) + SYSTEM (purely in-memory SD).
+        let sddl_w = to_wide("D:(A;;GA;;;OW)(A;;GA;;;SY)");
+        let mut sd_ptr: *mut c_void = ptr::null_mut();
+        let has_sd = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl_w.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd_ptr,
+                ptr::null_mut(),
+            ) != 0
+                && !sd_ptr.is_null()
+        };
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as DWORD,
+            lpSecurityDescriptor: sd_ptr,
+            bInheritHandle: 0,
+        };
+        let sa_ptr = if has_sd {
+            &mut sa as *mut SECURITY_ATTRIBUTES as *mut c_void
+        } else {
+            ptr::null_mut()
+        };
+
+        let h_pipe = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                65_536,
+                65_536,
+                2_000,
+                sa_ptr,
+            )
+        };
+        if has_sd && !sd_ptr.is_null() {
+            unsafe {
+                let _ = LocalFree(sd_ptr);
+            }
+        }
+        if h_pipe.is_null() || h_pipe == (-1isize) as HANDLE {
+            G_AGENT_RUNNING.store(false, Ordering::Release);
+            return;
+        }
+
+        while !G_AGENT_STOP.load(Ordering::Acquire) {
+            let connected = unsafe {
+                let ok = ConnectNamedPipe(h_pipe, ptr::null_mut()) != 0;
+                ok || GetLastError() == ERROR_PIPE_CONNECTED
+            };
+            if !connected || G_AGENT_STOP.load(Ordering::Acquire) {
+                unsafe {
+                    let _ = DisconnectNamedPipe(h_pipe);
+                }
+                if G_AGENT_STOP.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+
+            // Read one JSON line (capped at 64 KB)
+            let mut req_bytes = Vec::with_capacity(512);
+            let mut buf = [0u8; 4096];
+            loop {
+                let mut n_read: DWORD = 0;
+                let ok = unsafe {
+                    ReadFile(
+                        h_pipe,
+                        buf.as_mut_ptr() as *mut c_void,
+                        buf.len() as DWORD,
+                        &mut n_read,
+                        ptr::null_mut(),
+                    ) != 0
+                };
+                if !ok || n_read == 0 {
+                    break;
+                }
+                req_bytes.extend_from_slice(&buf[..n_read as usize]);
+                if req_bytes.contains(&b'\n') || req_bytes.len() >= 65_536 {
+                    break;
+                }
+            }
+
+            let line = String::from_utf8_lossy(&req_bytes);
+            let trimmed = line.trim();
+            let resp_val = if trimmed.is_empty() {
+                json!({ "ok": false, "error": "Empty agent command" })
+            } else {
+                match serde_json::from_str::<Value>(trimmed) {
+                    Ok(v) => {
+                        let action = v["action"].as_str().unwrap_or("");
+                        if action == "wait_idle" {
+                            let timeout_ms = v["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 60_000);
+                            handle_wait_idle(hwnd_raw, timeout_ms)
+                        } else if action == "dialog" {
+                            handle_modal_dialog_on_pipe_thread(&v)
+                        } else {
+                            dispatch_to_ui_thread(hwnd_raw, v)
+                        }
+                    }
+                    Err(e) => json!({ "ok": false, "error": format!("Invalid JSON command: {e}") }),
+                }
+            };
+
+            let mut out_str = serde_json::to_string(&resp_val)
+                .unwrap_or_else(|_| r#"{"ok":false,"error":"Serialization failed"}"#.to_string());
+            out_str.push('\n');
+            let out_bytes = out_str.as_bytes();
+            let mut written_total = 0usize;
+            while written_total < out_bytes.len() {
+                let mut nw: DWORD = 0;
+                let rem = &out_bytes[written_total..];
+                let ok = unsafe {
+                    WriteFile(
+                        h_pipe,
+                        rem.as_ptr() as *const c_void,
+                        rem.len() as DWORD,
+                        &mut nw,
+                        ptr::null_mut(),
+                    ) != 0
+                };
+                if !ok || nw == 0 {
+                    break;
+                }
+                written_total += nw as usize;
+            }
+            unsafe {
+                let _ = FlushFileBuffers(h_pipe);
+                let _ = DisconnectNamedPipe(h_pipe);
+            }
+        }
+
+        unsafe {
+            let _ = CloseHandle(h_pipe);
+        }
+        G_AGENT_RUNNING.store(false, Ordering::Release);
+    });
+}
+
+fn finish_pending_png(cap: PendingPngCapture) -> Result<(String, usize), String> {
+    let png = encode_png_from_bgra(cap.cw as u32, cap.ch as u32, &cap.bgra);
+    if let Some(parent) = cap.out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create PNG directory {}: {e}", parent.display()))?;
+        }
+    }
+    std::fs::write(&cap.out_path, &png)
+        .map_err(|e| format!("Failed to save PNG {}: {e}", cap.out_path.display()))?;
+    Ok((cap.display_path, png.len()))
+}
+
+fn dispatch_to_ui_thread(hwnd_raw: usize, req: Value) -> Value {
+    let hw = hwnd_raw as HWND;
+    if hw.is_null() || unsafe { IsWindow(hw) } == 0 {
+        return json!({ "ok": false, "error": "GUI window is no longer running." });
+    }
+    let (tx, rx) = mpsc::sync_channel::<AgentReply>(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    if let Ok(mut q) = agent_queue().lock() {
+        q.push_back(AgentDispatch {
+            req,
+            reply_tx: tx,
+            cancelled: Arc::clone(&cancelled),
+        });
+    } else {
+        return json!({ "ok": false, "error": "Agent queue lock poisoned." });
+    }
+    unsafe {
+        let _ = PostMessageW(hw, WM_APP_AGENT_CMD, 0, 0);
+    }
+    match rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(mut reply) => {
+            if let Some(cap) = reply.pending_png {
+                match finish_pending_png(cap) {
+                    Ok((p_str, bytes)) => {
+                        reply.json["ok"] = Value::Bool(true);
+                        reply.json["png_path"] = Value::String(p_str);
+                        reply.json["png_bytes"] = Value::from(bytes);
+                        reply.json["png_error"] = Value::Null;
+                    }
+                    Err(e) => {
+                        reply.json["ok"] = Value::Bool(false);
+                        reply.json["png_path"] = Value::Null;
+                        reply.json["png_bytes"] = Value::Null;
+                        reply.json["png_error"] = Value::String(e);
+                    }
+                }
+            }
+            reply.json
+        }
+        Err(_) => {
+            cancelled.store(true, Ordering::Release);
+            json!({ "ok": false, "error": "Timed out waiting for GUI thread." })
+        }
+    }
+}
+
+unsafe fn read_window_text_timeout(hwnd: HWND) -> String {
+    if hwnd.is_null() {
+        return String::new();
+    }
+    let mut len_res: usize = 0;
+    let ok_len = SendMessageTimeoutW(
+        hwnd,
+        WM_GETTEXTLENGTH,
+        0,
+        0,
+        SMTO_ABORTIFHUNG,
+        400,
+        &mut len_res,
+    );
+    if ok_len == 0 || len_res == 0 {
+        return String::new();
+    }
+    let cap = len_res.min(4096);
+    let mut buf = vec![0u16; cap + 1];
+    let mut copied: usize = 0;
+    let ok_txt = SendMessageTimeoutW(
+        hwnd,
+        WM_GETTEXT,
+        buf.len(),
+        buf.as_mut_ptr() as LPARAM,
+        SMTO_ABORTIFHUNG,
+        400,
+        &mut copied,
+    );
+    if ok_txt == 0 {
+        return String::new();
+    }
+    from_wide_slice(&buf[..copied.min(cap)]).trim().to_string()
+}
+
+fn handle_wait_idle(hwnd_raw: usize, timeout_ms: u64) -> Value {
+    let t0 = Instant::now();
+    loop {
+        let snap = dispatch_to_ui_thread(hwnd_raw, json!({ "action": "ping" }));
+        if snap["ok"].as_bool() != Some(true) {
+            return snap;
+        }
+        if snap["busy"].as_bool() == Some(false) {
+            return json!({
+                "ok": true,
+                "idle": true,
+                "waited_ms": t0.elapsed().as_millis() as u64,
+                "busy_text": snap["busy_text"],
+            });
+        }
+        if t0.elapsed().as_millis() as u64 >= timeout_ms {
+            return json!({
+                "ok": false,
+                "idle": false,
+                "error": format!("GUI still busy after {timeout_ms}ms"),
+                "busy_text": snap["busy_text"],
+            });
+        }
+        thread::sleep(Duration::from_millis(80));
+    }
+}
+
+fn handle_modal_dialog_on_pipe_thread(req: &Value) -> Value {
+    unsafe {
+        let my_pid = GetCurrentProcessId();
+        struct FindCtx {
+            pid: DWORD,
+            found: HWND,
+        }
+        unsafe extern "system" fn cb(hw: HWND, lp: LPARAM) -> BOOL {
+            let ctx = &mut *(lp as *mut FindCtx);
+            let mut wpid: DWORD = 0;
+            GetWindowThreadProcessId(hw, &mut wpid);
+            if wpid == ctx.pid && IsWindowVisible(hw) != 0 {
+                let mut cls = [0u16; 32];
+                let n = GetClassNameW(hw, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+                if String::from_utf16_lossy(&cls[..n]) == "#32770" {
+                    ctx.found = hw;
+                    return 0;
+                }
+            }
+            1
+        }
+        let mut ctx = FindCtx { pid: my_pid, found: ptr::null_mut() };
+        let _ = EnumWindows(Some(cb), &mut ctx as *mut FindCtx as LPARAM);
+        if ctx.found.is_null() {
+            return json!({ "ok": true, "open": false });
+        }
+        let dlg = ctx.found;
+        let title = read_window_text_timeout(dlg);
+        let mut texts: Vec<String> = Vec::new();
+        unsafe extern "system" fn child_cb(ch: HWND, lp: LPARAM) -> BOOL {
+            let list = &mut *(lp as *mut Vec<String>);
+            let mut cls = [0u16; 32];
+            let n = GetClassNameW(ch, cls.as_mut_ptr(), cls.len() as i32).max(0) as usize;
+            let c = String::from_utf16_lossy(&cls[..n]);
+            if c.eq_ignore_ascii_case("Static") {
+                let t = read_window_text_timeout(ch);
+                if !t.is_empty() {
+                    list.push(t);
+                }
+            }
+            1
+        }
+        let _ = EnumChildWindows(dlg, Some(child_cb), &mut texts as *mut Vec<String> as LPARAM);
+
+        let btn = req["button"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        let clicked = match btn.as_str() {
+            "ok" => {
+                let _ = PostMessageW(dlg, WM_COMMAND, IDOK as WPARAM, 0);
+                Some("ok")
+            }
+            "yes" => {
+                let _ = PostMessageW(dlg, WM_COMMAND, IDYES as WPARAM, 0);
+                Some("yes")
+            }
+            "no" => {
+                let _ = PostMessageW(dlg, WM_COMMAND, IDNO as WPARAM, 0);
+                Some("no")
+            }
+            "cancel" => {
+                let _ = PostMessageW(dlg, WM_COMMAND, IDCANCEL as WPARAM, 0);
+                Some("cancel")
+            }
+            _ => None,
+        };
+        json!({
+            "ok": true,
+            "open": true,
+            "title": title,
+            "text": texts.join(" | "),
+            "clicked": clicked,
+        })
+    }
+}
+
+/// Drains queued agent commands on the Win32 GUI thread (`WM_APP_AGENT_CMD`).
+pub(super) unsafe fn process_pending_agent_commands(main_hwnd: HWND) {
+    loop {
+        let next = agent_queue().lock().ok().and_then(|mut q| q.pop_front());
+        let Some(item) = next else {
+            break;
+        };
+        if item.cancelled.load(Ordering::Acquire) {
+            continue;
+        }
+        let resp = execute_agent_action_on_ui(main_hwnd, &item.req);
+        let _ = item.reply_tx.send(resp);
+    }
+}
+
+// =========================================================================
+// WINDOW & CONTROL RESOLUTION + REAL WIN32 INTERACTIONS
+// =========================================================================
+
+unsafe fn resolve_target_window(main_hwnd: HWND, name: &str) -> Result<(&'static str, HWND), String> {
+    let key = name.trim().to_ascii_lowercase();
+    let (canon, hw) = match key.as_str() {
+        "" | "main" => ("main", main_hwnd),
+        "cloud" | "cloudsetup" | "cloud_setup" => ("cloud", G_CLOUD_HWND.load(Ordering::Acquire) as HWND),
+        "qr" | "qrlogin" | "qr_login" => ("qr", G_QR_HWND.load(Ordering::Acquire) as HWND),
+        "ble" | "pair" | "pairble" | "pair_ble" | "adv" => ("ble", G_ADV_HWND.load(Ordering::Acquire) as HWND),
+        "routes" | "via" | "per_bulb_via" => ("routes", G_ROUTES_HWND.load(Ordering::Acquire) as HWND),
+        "tools" | "cloudtools" | "cloud_tools" => ("tools", G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND),
+        "energy" | "info" | "energy_info" | "monitor" => ("energy", G_ENERGY_HWND.load(Ordering::Acquire) as HWND),
+        "flyout" | "tray" | "tray_flyout" => ("flyout", G_FLYOUT_HWND.load(Ordering::Acquire) as HWND),
+        "help" | "guide" | "helpguide" | "help_guide" => ("help", G_HELP_HWND.load(Ordering::Acquire) as HWND),
+        "about" | "aboutsupport" | "about_support" | "support" => ("about", G_ABOUT_HWND.load(Ordering::Acquire) as HWND),
+        other => return Err(format!("Unknown window '{other}'. Use: main, cloud, qr, ble, routes, tools, energy, flyout, help, about.")),
+    };
+    if hw.is_null() || IsWindow(hw) == 0 {
+        return Err(format!("Window '{canon}' is not currently open. Call action 'open' first."));
+    }
+    Ok((canon, hw))
+}
+
+unsafe fn open_windows_list(main_hwnd: HWND) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if !main_hwnd.is_null() && IsWindow(main_hwnd) != 0 {
+        out.push("main");
+    }
+    for (name, atom) in [
+        ("cloud", &G_CLOUD_HWND),
+        ("qr", &G_QR_HWND),
+        ("ble", &G_ADV_HWND),
+        ("routes", &G_ROUTES_HWND),
+        ("tools", &G_CLOUD_TOOLS_HWND),
+        ("energy", &G_ENERGY_HWND),
+        ("flyout", &G_FLYOUT_HWND),
+        ("help", &G_HELP_HWND),
+        ("about", &G_ABOUT_HWND),
+    ] {
+        let h = atom.load(Ordering::Acquire) as HWND;
+        if !h.is_null() && IsWindow(h) != 0 {
+            out.push(name);
+        }
+    }
+    out
+}
+
+#[derive(Clone)]
+struct LiveControlInfo {
+    hwnd: HWND,
+    id: u16,
+    class: String,
+    name: String,
+    value: String,
+    enabled: bool,
+    visible: bool,
+    rect: [i32; 4],
+}
+
+unsafe fn collect_window_controls(parent: HWND) -> Vec<LiveControlInfo> {
+    let mut raw_list: Vec<HWND> = Vec::new();
+    unsafe extern "system" fn enum_cb(child: HWND, lparam: LPARAM) -> BOOL {
+        let list = &mut *(lparam as *mut Vec<HWND>);
+        list.push(child);
+        1
+    }
+    let _ = EnumChildWindows(parent, Some(enum_cb), &mut raw_list as *mut Vec<HWND> as LPARAM);
+
+    let mut out = Vec::with_capacity(raw_list.len());
+    for child in raw_list {
+        let id_i = GetDlgCtrlID(child);
+        if id_i <= 0 {
+            continue;
+        }
+        let id = id_i as u16;
+        let mut cls_buf = [0u16; 64];
+        let clen = GetClassNameW(child, cls_buf.as_mut_ptr(), cls_buf.len() as i32).max(0) as usize;
+        let class = String::from_utf16_lossy(&cls_buf[..clen]);
+
+        let mut wr = RECT::default();
+        GetWindowRect(child, &mut wr);
+        let mut tl = POINT { x: wr.left, y: wr.top };
+        let mut br = POINT { x: wr.right, y: wr.bottom };
+        ScreenToClient(parent, &mut tl);
+        ScreenToClient(parent, &mut br);
+
+        let enabled = IsWindowEnabled(child) != 0;
+        let visible = IsWindowVisible(child) != 0;
+        let sensitive = is_sensitive_ctrl_id(id);
+
+        let raw_txt = if sensitive {
+            "***".to_string()
+        } else {
+            let t = read_edit_string(child);
+            if t.chars().count() > 200 {
+                let trunc: String = t.chars().take(200).collect();
+                format!("{trunc}...")
+            } else {
+                t
+            }
+        };
+
+        let (name, value) = if class.eq_ignore_ascii_case("Button") {
+            let lbl = button_style(id).1;
+            let disp = if raw_txt.is_empty() || lbl != "Action" {
+                lbl.to_string()
+            } else {
+                raw_txt.clone()
+            };
+            (disp, String::new())
+        } else if class.eq_ignore_ascii_case("msctls_trackbar32") {
+            let pos = SendMessageW(child, TBM_GETPOS, 0, 0) as i32;
+            let lbl = if id == ID_SLIDER_BRIGHT {
+                "Bright Slider"
+            } else if id == ID_SLIDER_TEMP {
+                "White Temp Slider"
+            } else {
+                "Slider"
+            };
+            (lbl.to_string(), pos.to_string())
+        } else if class.eq_ignore_ascii_case("ComboBox") {
+            let sel = SendMessageW(child, CB_GETCURSEL, 0, 0) as i32;
+            let cur_text = if sel >= 0 {
+                combo_item_text(child, sel as usize).unwrap_or_else(|| raw_txt.clone())
+            } else {
+                raw_txt.clone()
+            };
+            let lbl = match id {
+                ID_COMBO_PROTO => "Proto",
+                ID_COMBO_VIA => "Via",
+                ID_COMBO_SYNC => "Sync",
+                ID_COMBO_SCENE => "Scene",
+                ID_CLOUD_REGION => "Cloud Region",
+                ID_QR_SCHEME => "QR App",
+                ID_CT_COMBO_BULB => "Target Bulb",
+                ID_CT_COMBO_SCENE => "Tap-to-Run Scene",
+                ID_CT_COMBO_DESIRED_ACT => "Offline Queue State",
+                ID_CT_COMBO_DESIRED_TTL => "Offline Queue TTL",
+                ID_CT_COMBO_HOURS => "Insights Window",
+                ID_ENG_COMBO_TARGET => "Energy Target Bulb",
+                _ => "ComboBox",
+            };
+            (lbl.to_string(), format!("[{sel}] {cur_text}"))
+        } else {
+            let lbl = match id {
+                ID_HOME_RENAME_EDIT => "Bulb Name",
+                ID_EDIT_IP => "LAN IP",
+                ID_EDIT_DEVID => "Device ID",
+                ID_EDIT_LOCALKEY => "Local Key",
+                ID_EDIT_BRIGHT => "Bright %",
+                ID_EDIT_TEMP => "White Temp %",
+                ID_EDIT_TIMER => "Timer (min)",
+                ID_EDIT_RAW_ID => "Raw DP ID",
+                ID_EDIT_RAW_VAL => "Raw DP Value",
+                ID_EDIT_LOG => "Activity Log",
+                ID_HELP_EDIT => "Quick Guide",
+                ID_CT_EDIT_RENAME => "Cloud Rename",
+                ID_CT_EDIT_REPORT => "Cloud Tools Output",
+                ID_ENG_EDIT_TARIFF => "Tariff R$/kWh",
+                ID_ENG_EDIT_WATTS => "Rated Watts",
+                ID_ENG_EDIT_STANDBY => "Standby Watts",
+                ID_ENG_EDIT_INFO => "Bulb Technical Info",
+                ID_CLOUD_ACC_ID => "Access ID",
+                ID_CLOUD_SECRET => "Access Secret",
+                ID_CLOUD_UID => "Cloud UID",
+                ID_CLOUD_ENDPOINT => "Endpoint Host",
+                ID_ADV_MAC => "BLE MAC",
+                ID_ADV_UUID => "BLE UUID",
+                ID_ADV_SSID => "Wi-Fi SSID",
+                ID_ADV_PWD => "Wi-Fi Password",
+                ID_ADV_TOK => "AP Pairing Token",
+                ID_QR_CLIENT_ID => "QR Client ID",
+                ID_QR_SCHEMA => "QR Schema",
+                ID_QR_USERCODE => "QR User Code",
+                ID_QR_TARGET_DEVID => "QR Target Device ID",
+                _ => "Field",
+            };
+            (lbl.to_string(), raw_txt)
+        };
+
+        out.push(LiveControlInfo {
+            hwnd: child,
+            id,
+            class,
+            name,
+            value,
+            enabled,
+            visible,
+            rect: [tl.x, tl.y, br.x, br.y],
+        });
+    }
+    out
+}
+
+unsafe fn combo_item_text(combo: HWND, idx: usize) -> Option<String> {
+    let len = SendMessageW(combo, CB_GETLBTEXTLEN, idx, 0);
+    if len <= 0 || len > 512 {
+        return None;
+    }
+    let mut buf = vec![0u16; (len as usize) + 1];
+    let got = SendMessageW(combo, CB_GETLBTEXT, idx, buf.as_mut_ptr() as LPARAM);
+    if got <= 0 {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&buf[..got as usize]))
+}
+
+unsafe fn log_agent_activity(msg: String) {
+    let upd = UI.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|st| st.push_log(format!("[Agent] {msg}")))
+    });
+    if let Some((hl, txt)) = upd {
+        sync_log_control(hl, &txt);
+    }
+}
+
+unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply {
+    let reply = |json: Value| AgentReply { json, pending_png: None };
+    let action = req["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let win_name = req["window"].as_str().unwrap_or("main");
+
+    match action.as_str() {
+        "ping" => {
+            let (busy, busy_text, scale_pct) = UI.with(|c| {
+                c.borrow()
+                    .as_ref()
+                    .map(|s| (s.busy, s.busy_text.clone(), s.scale_pct))
+                    .unwrap_or((false, String::new(), 100))
+            });
+            reply(json!({
+                "ok": true,
+                "bridge": "SmartBulbLAN_AgentBridge",
+                "version": env!("CARGO_PKG_VERSION"),
+                "main_visible": IsWindowVisible(main_hwnd) != 0,
+                "busy": busy,
+                "busy_text": busy_text,
+                "scale_pct": scale_pct,
+                "open_windows": open_windows_list(main_hwnd),
+            }))
+        }
+        "show" => {
+            tray_show_window(main_hwnd);
+            reply(json!({ "ok": true, "visible": IsWindowVisible(main_hwnd) != 0 }))
+        }
+        "hide" => {
+            tray_hide_window(main_hwnd, false);
+            reply(json!({ "ok": true, "visible": IsWindowVisible(main_hwnd) != 0 }))
+        }
+        "open" => {
+            let target = req["window"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            match target.as_str() {
+                "main" => {
+                    tray_show_window(main_hwnd);
+                    reply(json!({ "ok": true, "opened": "main" }))
+                }
+                "cloud" | "cloudsetup" | "cloud_setup" => {
+                    open_cloud_window(main_hwnd);
+                    log_agent_activity("Opened Cloud / QR Setup window.".to_string());
+                    reply(json!({ "ok": true, "opened": "cloud" }))
+                }
+                "qr" | "qrlogin" | "qr_login" => {
+                    open_qr_window(main_hwnd);
+                    log_agent_activity("Opened QR Login window.".to_string());
+                    reply(json!({ "ok": true, "opened": "qr" }))
+                }
+                "ble" | "pair" | "pairble" | "pair_ble" | "adv" => {
+                    open_adv_window(main_hwnd);
+                    log_agent_activity("Opened Pair / BLE window.".to_string());
+                    reply(json!({ "ok": true, "opened": "ble" }))
+                }
+                "routes" | "via" | "per_bulb_via" => {
+                    open_routes_window(main_hwnd);
+                    log_agent_activity("Opened Per-Bulb Via window.".to_string());
+                    reply(json!({ "ok": true, "opened": "routes" }))
+                }
+                "tools" | "cloudtools" | "cloud_tools" => {
+                    open_cloud_tools_window(main_hwnd);
+                    log_agent_activity("Opened Cloud Tools window.".to_string());
+                    reply(json!({ "ok": true, "opened": "tools" }))
+                }
+                "energy" | "info" | "energy_info" | "monitor" => {
+                    open_energy_window(main_hwnd);
+                    log_agent_activity("Opened Energy Monitor & Bulb Info window.".to_string());
+                    reply(json!({ "ok": true, "opened": "energy" }))
+                }
+                "flyout" | "tray" | "tray_flyout" => {
+                    let ok = open_tray_flyout(main_hwnd);
+                    if ok {
+                        log_agent_activity("Opened Tray Quick Control Flyout.".to_string());
+                    }
+                    reply(json!({ "ok": ok, "opened": "flyout" }))
+                }
+                "help" | "guide" | "helpguide" | "help_guide" => {
+                    open_help_window(main_hwnd);
+                    log_agent_activity("Opened Quick Guide window.".to_string());
+                    reply(json!({ "ok": true, "opened": "help" }))
+                }
+                "about" | "aboutsupport" | "about_support" | "support" => {
+                    open_about_window(main_hwnd);
+                    log_agent_activity("Opened About & Support window.".to_string());
+                    reply(json!({ "ok": true, "opened": "about" }))
+                }
+                other => reply(json!({ "ok": false, "error": format!("Unknown window to open: '{other}'") })),
+            }
+        }
+        "close" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                if canon == "main" {
+                    PostMessageW(hw, WM_COMMAND, ((BN_CLICKED as WPARAM) << 16) | (ID_TRAY_EXIT as WPARAM), 0);
+                } else {
+                    SendMessageW(hw, WM_CLOSE, 0, 0);
+                    log_agent_activity(format!("Closed '{canon}' window."));
+                }
+                reply(json!({ "ok": true, "closed": canon }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        "look" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let mut cr = RECT::default();
+                GetClientRect(hw, &mut cr);
+                let cw = (cr.right - cr.left).max(0);
+                let ch = (cr.bottom - cr.top).max(0);
+                let visible = IsWindowVisible(hw) != 0;
+                let title = read_edit_string(hw);
+                let controls = collect_window_controls(hw);
+
+                let png_path_req = req["png_path"].as_str().map(|s| s.trim()).filter(|s| !s.is_empty());
+                let (pending_png, png_err) = if let Some(p_str) = png_path_req {
+                    match validate_safe_png_path(p_str) {
+                        Err(e) => (None, Some(e)),
+                        Ok(safe_path) => {
+                            if cw > 0 && ch > 0 {
+                                let mut redact_rects: Vec<[i32; 4]> = controls
+                                    .iter()
+                                    .filter(|c| c.visible && is_sensitive_ctrl_id(c.id))
+                                    .map(|c| c.rect)
+                                    .collect();
+                                if canon == "qr" {
+                                    let p = G_SCALE_PCT.load(Ordering::Relaxed);
+                                    redact_rects.push([sc(140, p), sc(236, p), sc(380, p), sc(476, p)]);
+                                }
+                                match capture_window_bgra(hw, cw, ch, &redact_rects) {
+                                    Ok(bgra) => (
+                                        Some(PendingPngCapture {
+                                            cw,
+                                            ch,
+                                            bgra,
+                                            out_path: safe_path,
+                                            display_path: p_str.to_string(),
+                                        }),
+                                        None,
+                                    ),
+                                    Err(e) => (None, Some(e)),
+                                }
+                            } else {
+                                (None, Some("Window client size is 0x0 (minimized/hidden).".to_string()))
+                            }
+                        }
+                    }
+                } else {
+                    (None, None)
+                };
+
+                let ctrls_json: Vec<Value> = controls
+                    .iter()
+                    .map(|c| {
+                        let cx = (c.rect[0] + c.rect[2]) / 2;
+                        let cy = (c.rect[1] + c.rect[3]) / 2;
+                        json!({
+                            "id": c.id,
+                            "class": c.class,
+                            "name": c.name,
+                            "value": c.value,
+                            "enabled": c.enabled,
+                            "visible": c.visible,
+                            "rect": c.rect,
+                            "center": [cx, cy],
+                        })
+                    })
+                    .collect();
+
+                let (busy, busy_text, scale_pct, bulb_json, logs_tail) = UI.with(|cell| {
+                    let g = cell.borrow();
+                    if let Some(st) = g.as_ref() {
+                        let b = json!({
+                            "power": st.bulb.power,
+                            "online": st.bulb.online,
+                            "work_mode": st.bulb.work_mode,
+                            "brightness_pct": st.bulb.brightness_pct,
+                            "temp_pct": st.bulb.temp_pct,
+                            "rgb": [st.bulb.rgb.0, st.bulb.rgb.1, st.bulb.rgb.2],
+                            "scene_index": st.bulb.scene_index,
+                            "countdown_sec": st.bulb.countdown_sec,
+                        });
+                        let tail: Vec<String> = st
+                            .logs
+                            .iter()
+                            .rev()
+                            .take(8)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect();
+                        (st.busy, st.busy_text.clone(), st.scale_pct, b, tail)
+                    } else {
+                        (false, String::new(), 100, json!({}), Vec::new())
+                    }
+                });
+
+                AgentReply {
+                    json: json!({
+                        "ok": png_err.is_none(),
+                        "window": canon,
+                        "title": title,
+                        "visible": visible,
+                        "client_w": cw,
+                        "client_h": ch,
+                        "scale_pct": scale_pct,
+                        "busy": busy,
+                        "busy_text": busy_text,
+                        "open_windows": open_windows_list(main_hwnd),
+                        "bulb_state": bulb_json,
+                        "png_path": Value::Null,
+                        "png_bytes": Value::Null,
+                        "png_error": png_err,
+                        "controls": ctrls_json,
+                        "recent_logs": logs_tail,
+                    }),
+                    pending_png,
+                }
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        "click_xy" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let Some(x) = req["x"].as_i64().map(|v| v as i32) else {
+                    return reply(json!({ "ok": false, "error": "Missing integer 'x'" }));
+                };
+                let Some(y) = req["y"].as_i64().map(|v| v as i32) else {
+                    return reply(json!({ "ok": false, "error": "Missing integer 'y'" }));
+                };
+                let preview_only = req["preview_only"].as_bool().unwrap_or(false);
+                let controls = collect_window_controls(hw);
+                let hit = controls.into_iter().find(|c| {
+                    c.visible && x >= c.rect[0] && x <= c.rect[2] && y >= c.rect[1] && y <= c.rect[3]
+                });
+                let Some(ctrl) = hit else {
+                    return reply(json!({
+                        "ok": false,
+                        "window": canon,
+                        "error": format!("No visible control at ({x}, {y}) in window '{canon}'.")
+                    }));
+                };
+                if !ctrl.enabled {
+                    return reply(json!({
+                        "ok": false,
+                        "window": canon,
+                        "control_id": ctrl.id,
+                        "control_name": ctrl.name,
+                        "error": format!("Control '{}' (id={}) is disabled.", ctrl.name, ctrl.id),
+                    }));
+                }
+                if ctrl.class.eq_ignore_ascii_case("Button") {
+                    let wp = ((BN_CLICKED as WPARAM) << 16) | (ctrl.id as WPARAM);
+                    log_agent_activity(format!("Clicked '{}' at ({x}, {y}) in '{canon}'.", ctrl.name));
+                    let _ = PostMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
+                    reply(json!({
+                        "ok": true,
+                        "window": canon,
+                        "clicked": { "id": ctrl.id, "class": ctrl.class, "name": ctrl.name, "x": x, "y": y },
+                    }))
+                } else if ctrl.class.eq_ignore_ascii_case("msctls_trackbar32") {
+                    let w = (ctrl.rect[2] - ctrl.rect[0]).max(1);
+                    let frac = ((x - ctrl.rect[0]) as f32 / w as f32).clamp(0.0, 1.0);
+                    let (min_v, max_v) = if ctrl.id == ID_SLIDER_BRIGHT { (1, 100) } else { (0, 100) };
+                    let val = (min_v as f32 + frac * (max_v - min_v) as f32).round() as i32;
+                    SendMessageW(ctrl.hwnd, TBM_SETPOS, 1, val as LPARAM);
+                    SendMessageW(hw, WM_HSCROLL, TB_THUMBTRACK as WPARAM, ctrl.hwnd as LPARAM);
+                    if !preview_only {
+                        SendMessageW(hw, WM_HSCROLL, TB_ENDTRACK as WPARAM, ctrl.hwnd as LPARAM);
+                    }
+                    log_agent_activity(format!("Moved {} to {val}% via ({x}, {y}).", ctrl.name));
+                    reply(json!({
+                        "ok": true,
+                        "window": canon,
+                        "slider": ctrl.name,
+                        "value": val,
+                        "applied": !preview_only,
+                    }))
+                } else {
+                    SetFocus(ctrl.hwnd);
+                    reply(json!({
+                        "ok": true,
+                        "window": canon,
+                        "focused": { "id": ctrl.id, "class": ctrl.class, "name": ctrl.name, "x": x, "y": y },
+                    }))
+                }
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        "click" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let target = req["target"].as_str().unwrap_or("").trim();
+                if target.is_empty() {
+                    return reply(json!({ "ok": false, "error": "Missing 'target' (button ID or label)." }));
+                }
+                let controls = collect_window_controls(hw);
+                let target_id = target.parse::<u16>().ok();
+                let target_low = target.to_ascii_lowercase();
+                let found = controls
+                    .iter()
+                    .find(|c| {
+                        c.visible
+                            && c.class.eq_ignore_ascii_case("Button")
+                            && (target_id == Some(c.id) || c.name.eq_ignore_ascii_case(target))
+                    })
+                    .or_else(|| {
+                        controls.iter().find(|c| {
+                            c.visible
+                                && c.class.eq_ignore_ascii_case("Button")
+                                && c.name.to_ascii_lowercase().contains(&target_low)
+                        })
+                    })
+                    .cloned();
+                let Some(ctrl) = found else {
+                    return reply(json!({
+                        "ok": false,
+                        "window": canon,
+                        "error": format!("No visible button matching '{target}' in window '{canon}'.")
+                    }));
+                };
+                if !ctrl.enabled {
+                    return reply(json!({
+                        "ok": false,
+                        "window": canon,
+                        "error": format!("Button '{}' (id={}) is disabled.", ctrl.name, ctrl.id),
+                    }));
+                }
+                let cx = (ctrl.rect[0] + ctrl.rect[2]) / 2;
+                let cy = (ctrl.rect[1] + ctrl.rect[3]) / 2;
+                log_agent_activity(format!("Clicked '{}' (id={}) in '{canon}'.", ctrl.name, ctrl.id));
+                let wp = ((BN_CLICKED as WPARAM) << 16) | (ctrl.id as WPARAM);
+                let _ = PostMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
+                reply(json!({
+                    "ok": true,
+                    "window": canon,
+                    "clicked": { "id": ctrl.id, "name": ctrl.name, "center": [cx, cy] },
+                }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        "set_slider" => {
+            let which = req["slider"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+            let Some(raw_val) = req["value"].as_i64().map(|v| v as i32) else {
+                return reply(json!({ "ok": false, "error": "Missing integer 'value'" }));
+            };
+            let apply = req["apply"].as_bool().unwrap_or(true);
+            let slider_hw = UI.with(|c| {
+                let g = c.borrow();
+                let st = g.as_ref()?;
+                match which.as_str() {
+                    "bright" | "brightness" => Some((st.h_slider_bright as HWND, raw_val.clamp(1, 100), "Bright")),
+                    "temp" | "white" | "temperature" => Some((st.h_slider_temp as HWND, raw_val.clamp(0, 100), "White Temp")),
+                    _ => None,
+                }
+            });
+            let Some((shw, val, label)) = slider_hw else {
+                return reply(json!({ "ok": false, "error": "Unknown slider. Use 'bright' or 'temp'." }));
+            };
+            if shw.is_null() || IsWindowEnabled(shw) == 0 {
+                return reply(json!({ "ok": false, "error": format!("{label} slider is disabled for this bulb profile.") }));
+            }
+            SendMessageW(shw, TBM_SETPOS, 1, val as LPARAM);
+            SendMessageW(main_hwnd, WM_HSCROLL, TB_THUMBTRACK as WPARAM, shw as LPARAM);
+            if apply {
+                SendMessageW(main_hwnd, WM_HSCROLL, TB_ENDTRACK as WPARAM, shw as LPARAM);
+            }
+            log_agent_activity(format!("Set {label} slider to {val}% (apply={apply})."));
+            reply(json!({ "ok": true, "slider": label, "value": val, "applied": apply }))
+        }
+        "select" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let target = req["target"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                let val_str = req["value"].as_str().unwrap_or("").trim();
+                let controls = collect_window_controls(hw);
+                let target_id = match target.as_str() {
+                    "via" => Some(ID_COMBO_VIA),
+                    "sync" => Some(ID_COMBO_SYNC),
+                    "proto" | "protocol" => Some(ID_COMBO_PROTO),
+                    "scene" => Some(ID_COMBO_SCENE),
+                    "region" | "server" => Some(ID_CLOUD_REGION),
+                    "app" | "scheme" => Some(ID_QR_SCHEME),
+                    other => other.parse::<u16>().ok(),
+                };
+                let found = controls
+                    .into_iter()
+                    .find(|c| c.visible && c.class.eq_ignore_ascii_case("ComboBox") && target_id == Some(c.id));
+                let Some(ctrl) = found else {
+                    return reply(json!({ "ok": false, "error": format!("ComboBox '{target}' not found in '{canon}'.") }));
+                };
+                if !ctrl.enabled {
+                    return reply(json!({ "ok": false, "error": format!("ComboBox '{}' is disabled.", ctrl.name) }));
+                }
+                let count = SendMessageW(ctrl.hwnd, CB_GETCOUNT, 0, 0).max(0) as usize;
+                let chosen_idx = if let Ok(idx) = val_str.parse::<usize>() {
+                    if idx < count { Some(idx) } else { None }
+                } else {
+                    let needle = val_str.to_ascii_lowercase();
+                    (0..count).find(|&i| {
+                        combo_item_text(ctrl.hwnd, i)
+                            .map(|t| t.to_ascii_lowercase().contains(&needle))
+                            .unwrap_or(false)
+                    })
+                };
+                let Some(idx) = chosen_idx else {
+                    return reply(json!({ "ok": false, "error": format!("Option '{val_str}' not found in ComboBox '{}' ({count} items).", ctrl.name) }));
+                };
+                SendMessageW(ctrl.hwnd, CB_SETCURSEL, idx, 0);
+                let wp = ((CBN_SELCHANGE as WPARAM) << 16) | (ctrl.id as WPARAM);
+                SendMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
+                let label = combo_item_text(ctrl.hwnd, idx).unwrap_or_default();
+                log_agent_activity(format!("Selected '{label}' in {} combo.", ctrl.name));
+                reply(json!({ "ok": true, "window": canon, "combo": ctrl.name, "index": idx, "label": label }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        "type" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let target = req["target"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                let text = req["text"].as_str().unwrap_or("");
+                let press_enter = req["press_enter"].as_bool().unwrap_or(false);
+                let target_id = match target.as_str() {
+                    "name" | "bulb_name" => Some(ID_HOME_RENAME_EDIT),
+                    "ip" => Some(ID_EDIT_IP),
+                    "devid" | "device_id" => Some(ID_EDIT_DEVID),
+                    "bright" => Some(ID_EDIT_BRIGHT),
+                    "temp" => Some(ID_EDIT_TEMP),
+                    "timer" => Some(ID_EDIT_TIMER),
+                    "raw_id" => Some(ID_EDIT_RAW_ID),
+                    "raw_val" => Some(ID_EDIT_RAW_VAL),
+                    "endpoint" => Some(ID_CLOUD_ENDPOINT),
+                    other => other.parse::<u16>().ok(),
+                };
+                let controls = collect_window_controls(hw);
+                let found = controls
+                    .into_iter()
+                    .find(|c| c.visible && c.class.eq_ignore_ascii_case("Edit") && target_id == Some(c.id));
+                let Some(ctrl) = found else {
+                    return reply(json!({ "ok": false, "error": format!("Edit field '{target}' not found in '{canon}'.") }));
+                };
+                if !ctrl.enabled {
+                    return reply(json!({ "ok": false, "error": format!("Edit field '{}' is disabled.", ctrl.name) }));
+                }
+                if (GetWindowLongW(ctrl.hwnd, GWL_STYLE) as DWORD & ES_READONLY) != 0 {
+                    return reply(json!({ "ok": false, "error": format!("Edit field '{}' is read-only.", ctrl.name) }));
+                }
+                set_edit_string(ctrl.hwnd as usize, text);
+                let wp = ((EN_CHANGE_CODE as WPARAM) << 16) | (ctrl.id as WPARAM);
+                SendMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
+                if press_enter {
+                    let _ = handle_enter_key(ctrl.hwnd);
+                } else {
+                    let kf_wp = ((EN_KILLFOCUS as WPARAM) << 16) | (ctrl.id as WPARAM);
+                    SendMessageW(hw, WM_COMMAND, kf_wp, ctrl.hwnd as LPARAM);
+                }
+                let safe_log = if is_sensitive_ctrl_id(ctrl.id) { "***" } else { text };
+                log_agent_activity(format!("Typed '{safe_log}' into '{}' (enter={press_enter}).", ctrl.name));
+                reply(json!({ "ok": true, "window": canon, "field": ctrl.name, "enter_pressed": press_enter }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error": e })),
+        },
+        other => reply(json!({
+            "ok": false,
+            "error": format!("Unknown agent action '{other}'. Supported: ping, look, click_xy, click, set_slider, select, type, open, close, show, hide, wait_idle, dialog.")
+        })),
+    }
+}
+
+// =========================================================================
+// LIVE PIXEL CAPTURE (PrintWindow) + PURE-RUST LOSSLESS RGB PNG ENCODER
+// =========================================================================
+
+unsafe fn capture_window_bgra(
+    hwnd: HWND,
+    cw: i32,
+    ch: i32,
+    redact_rects: &[[i32; 4]],
+) -> Result<Vec<u8>, String> {
+    let hdc_win = GetDC(hwnd);
+    if hdc_win.is_null() {
+        return Err("GetDC failed for target window.".to_string());
+    }
+    let mem_dc = CreateCompatibleDC(hdc_win);
+    let mem_bmp = CreateCompatibleBitmap(hdc_win, cw, ch);
+    if mem_dc.is_null() || mem_bmp.is_null() {
+        if !mem_bmp.is_null() {
+            DeleteObject(mem_bmp);
+        }
+        if !mem_dc.is_null() {
+            DeleteDC(mem_dc);
+        }
+        ReleaseDC(hwnd, hdc_win);
+        return Err("Failed to allocate compatible capture bitmap.".to_string());
+    }
+    let old_bmp = SelectObject(mem_dc, mem_bmp);
+
+    let ok = PrintWindow(hwnd, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT) != 0
+        || PrintWindow(hwnd, mem_dc, PW_CLIENTONLY) != 0;
+
+    // GDI contract: mem_bmp MUST be deselected from mem_dc BEFORE calling GetDIBits.
+    SelectObject(mem_dc, old_bmp);
+
+    let mut bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as DWORD,
+            biWidth: cw,
+            biHeight: -ch, // top-down scanlines
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            biSizeImage: 0,
+            biXPelsPerMeter: 0,
+            biYPelsPerMeter: 0,
+            biClrUsed: 0,
+            biClrImportant: 0,
+        },
+        bmiColors: [0],
+    };
+
+    let mut bgra = vec![0u8; (cw as usize) * (ch as usize) * 4];
+    let lines = if ok {
+        GetDIBits(
+            mem_dc,
+            mem_bmp,
+            0,
+            ch as UINT,
+            bgra.as_mut_ptr() as *mut c_void,
+            &mut bmi,
+            DIB_RGB_COLORS,
+        )
+    } else {
+        0
+    };
+
+    DeleteObject(mem_bmp);
+    DeleteDC(mem_dc);
+    ReleaseDC(hwnd, hdc_win);
+
+    if lines <= 0 {
+        return Err("PrintWindow / GetDIBits failed to capture window pixels.".to_string());
+    }
+
+    // Visually redact any sensitive field rect (e.g. Local Key, Access Secret, Wi-Fi Password, QR canvas)
+    // directly on the captured frame so secrets never appear in agent screenshots.
+    let w_usize = cw as usize;
+    for r in redact_rects {
+        let x0 = (r[0] + 2).clamp(0, cw) as usize;
+        let y0 = (r[1] + 2).clamp(0, ch) as usize;
+        let x1 = (r[2] - 2).clamp(0, cw) as usize;
+        let y1 = (r[3] - 2).clamp(0, ch) as usize;
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let idx = (py * w_usize + px) * 4;
+                // Dark slate privacy mask (#1E293B) with subtle dotted indicator in center row
+                let mid_y = (y0 + y1) / 2;
+                let dot = py.abs_diff(mid_y) <= 1 && px > x0 + 6 && px + 6 < x1 && (px - x0) % 10 < 4;
+                if dot {
+                    bgra[idx] = 184; // B
+                    bgra[idx + 1] = 163; // G
+                    bgra[idx + 2] = 148; // R
+                } else {
+                    bgra[idx] = 59; // B
+                    bgra[idx + 1] = 41; // G
+                    bgra[idx + 2] = 30; // R
+                }
+                bgra[idx + 3] = 255;
+            }
+        }
+    }
+
+    Ok(bgra)
+}
+
+fn png_chunk(chunk_type: &[u8; 4], data: &[u8], out: &mut Vec<u8>) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    let mut hasher = crc32fast::Hasher::new();
+    hasher.update(chunk_type);
+    hasher.update(data);
+    out.extend_from_slice(&hasher.finalize().to_be_bytes());
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    const MOD_ADLER: u32 = 65_521;
+    const NMAX: usize = 5552;
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for chunk in data.chunks(NMAX) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= MOD_ADLER;
+        b %= MOD_ADLER;
+    }
+    (b << 16) | a
+}
+
+/// Pure-Rust lossless 24-bit RGB PNG encoder (RFC 1950 zlib + RFC 1951 stored blocks, zero extra crates).
+pub(super) fn encode_png_from_bgra(width: u32, height: u32, bgra: &[u8]) -> Vec<u8> {
+    let w = width as usize;
+    let h = height as usize;
+    let row_bytes = 1 + w * 3;
+    let mut raw = Vec::with_capacity(row_bytes * h);
+    for y in 0..h {
+        raw.push(0u8); // PNG filter type 0 (None)
+        let row_off = y * w * 4;
+        for x in 0..w {
+            let idx = row_off + x * 4;
+            raw.push(bgra[idx + 2]); // R
+            raw.push(bgra[idx + 1]); // G
+            raw.push(bgra[idx]); // B
+        }
+    }
+
+    // Wrap raw scanlines in valid zlib stream (stored DEFLATE blocks of max 65,535 bytes)
+    let block_count = raw.len().div_ceil(65_535).max(1);
+    let mut zlib = Vec::with_capacity(2 + raw.len() + block_count * 5 + 4);
+    zlib.push(0x78); // CMF: DEFLATE, 32K window
+    zlib.push(0x01); // FLG: no preset dict, FCHECK valid ((0x78*256+0x01) % 31 == 0)
+
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let take = (raw.len() - pos).min(65_535);
+        let is_last = pos + take >= raw.len();
+        zlib.push(if is_last { 0x01 } else { 0x00 }); // BFINAL | BTYPE=00 (stored)
+        let len16 = take as u16;
+        let nlen16 = !len16;
+        zlib.extend_from_slice(&len16.to_le_bytes());
+        zlib.extend_from_slice(&nlen16.to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..pos + take]);
+        pos += take;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(8 + 25 + 12 + zlib.len() + 12);
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]); // PNG signature
+
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.push(8); // bit depth
+    ihdr.push(2); // color type: Truecolor RGB
+    ihdr.push(0); // compression: deflate
+    ihdr.push(0); // filter: adaptive
+    ihdr.push(0); // interlace: none
+    png_chunk(b"IHDR", &ihdr, &mut png);
+    png_chunk(b"IDAT", &zlib, &mut png);
+    png_chunk(b"IEND", &[], &mut png);
+    png
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_png_encoder_header_chunks_and_arg_parser() {
+        assert!(parse_agent_bridge_arg(["SmartBulbLAN.exe".into(), "--agent-bridge".into()]));
+        assert!(parse_agent_bridge_arg(["SmartBulbLAN.exe".into(), "--agent-vision".into()]));
+        assert!(!parse_agent_bridge_arg(["SmartBulbLAN.exe".into(), "--tray".into()]));
+
+        // 2x2 BGRA image (red, green, blue, white)
+        let bgra = [
+            0, 0, 255, 255, // Red
+            0, 255, 0, 255, // Green
+            255, 0, 0, 255, // Blue
+            255, 255, 255, 255, // White
+        ];
+        let png = encode_png_from_bgra(2, 2, &bgra);
+        assert_eq!(&png[0..8], &[137, 80, 78, 71, 13, 10, 26, 10]);
+        assert_eq!(&png[12..16], b"IHDR");
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), 2);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), 2);
+        assert_eq!(&png[png.len() - 8..png.len() - 4], b"IEND");
+        // Verify Adler-32 sanity on known RFC 1950 vector "Wikipedia" -> 0x11E60398
+        assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
+
+        // Verify safe png_path containment checks
+        assert!(validate_safe_png_path("look.png").is_ok());
+        assert!(validate_safe_png_path(r"\\attacker\share\x.png").is_err());
+        assert!(validate_safe_png_path(r"..\escape.png").is_err());
+        assert!(validate_safe_png_path("smartbulb_config.json").is_err());
+        assert!(validate_safe_png_path(r"C:\Windows\System32\evil.png").is_err());
+    }
+}

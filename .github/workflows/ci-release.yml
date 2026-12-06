@@ -1,0 +1,118 @@
+name: Portable Windows Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify release tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tagVer = "${{ github.ref_name }}".TrimStart('v')
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse version from Cargo.toml"
+          }
+          $pkgVer = $Matches[1]
+          if ($tagVer -ne $pkgVer) {
+            throw "Tag version ($tagVer) does not match Cargo.toml version ($pkgVer)."
+          }
+          Write-Host "Verified release tag v$tagVer matches Cargo.toml."
+
+      - name: Install Rust stable toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lint with Clippy (-D warnings)
+        shell: pwsh
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Run unit tests
+        shell: pwsh
+        run: cargo test --locked
+
+      - name: Build release binaries
+        shell: pwsh
+        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+
+      - name: Run automated GUI self-audit (--ui-audit)
+        shell: pwsh
+        run: |
+          $exe = ".\target\x86_64-pc-windows-msvc\release\SmartBulbLAN.exe"
+          $report = "ui_audit_report.json"
+          if (Test-Path $report) { Remove-Item $report -Force }
+          $proc = Start-Process -FilePath $exe -ArgumentList @("--ui-audit", $report) -PassThru
+          if (-not $proc.WaitForExit(60000)) {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            throw "SmartBulbLAN --ui-audit timed out after 60 seconds."
+          }
+          if (-not (Test-Path $report)) {
+            throw "SmartBulbLAN --ui-audit did not produce $report."
+          }
+          $r = Get-Content $report -Raw | ConvertFrom-Json
+          Write-Host ("UI Audit Summary: " + ($r.summary | ConvertTo-Json -Compress))
+          if ($proc.ExitCode -ne 0 -or $r.summary.total_issues -ne 0 -or $r.summary.interaction_failures -ne 0) {
+            throw "SmartBulbLAN --ui-audit failed (exit=$($proc.ExitCode), issues=$($r.summary.total_issues), failed_interactions=$($r.summary.interaction_failures))."
+          }
+
+      - name: Package portable Windows x64 ZIP & SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target\x86_64-pc-windows-msvc\release\SmartBulbLAN.exe dist\ -Force
+          Copy-Item target\x86_64-pc-windows-msvc\release\SmartBulbLAN-CLI.exe dist\ -Force
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md, README.pt-BR.md dist\ -Force
+          Compress-Archive -Path dist\* -DestinationPath SmartBulb-LAN-Windows-x64.zip -Force
+          $files = @(
+            "SmartBulb-LAN-Windows-x64.zip",
+            "dist\SmartBulbLAN.exe",
+            "dist\SmartBulbLAN-CLI.exe"
+          )
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Algorithm SHA256 -Path $f).Hash.ToLowerInvariant()
+            $name = Split-Path -Leaf $f
+            "$h  $name"
+          }
+          Set-Content -Path SHA256SUMS.txt -Value $lines -Encoding ascii
+          Get-Content SHA256SUMS.txt
+
+      - name: Upload portable release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartBulb-LAN-Windows-x64
+          path: |
+            SmartBulb-LAN-Windows-x64.zip
+            SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          gh release create $tag SmartBulb-LAN-Windows-x64.zip SHA256SUMS.txt `
+            --title "SmartBulb-LAN $tag (Portable Windows x64)" `
+            --generate-notes
