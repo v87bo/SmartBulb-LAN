@@ -1,6 +1,7 @@
 mod args;
 mod cmd_creative;
 mod cmd_gui;
+mod mcp;
 mod transport;
 
 use args::{parse_cli_flags, parse_u32_range, print_help, validate_cli_dp_id};
@@ -33,6 +34,20 @@ fn main() {
     let args = flags.args.clone();
     if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
         print_help();
+        return;
+    }
+    if args[0] == "--schema" || args[0] == "schema" {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&mcp::build_cli_schema_json()).unwrap_or_default()
+        );
+        return;
+    }
+    if args[0].eq_ignore_ascii_case("mcp") {
+        if let Err(e) = mcp::run_mcp_stdio_server(&args) {
+            eprintln!("ERROR: {e}");
+            std::process::exit(1);
+        }
         return;
     }
 

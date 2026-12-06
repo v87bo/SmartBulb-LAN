@@ -19,6 +19,7 @@ mod about_win;
 mod actions_discovery;
 mod adv_win;
 mod agent_bridge;
+pub mod ai_consent;
 mod audit;
 mod backup;
 mod cloud_tools_win;
@@ -30,6 +31,7 @@ mod main_views;
 mod main_win;
 mod outcome;
 mod paint;
+pub mod pixel_oracle;
 mod qr_win;
 mod query;
 mod routes_win;
@@ -113,6 +115,7 @@ const ID_TIMER_QR_KEEPALIVE: usize = 1;
 const ID_BTN_HELP: u16 = 101;
 const ID_BTN_THEME: u16 = 102;
 const ID_BTN_SCAN_LAN: u16 = 103;
+const ID_BTN_AI_REVOKE: u16 = 104;
 const ID_BTN_ENERGY_INFO: u16 = 105;
 const ID_BTN_GROUP_ROUTES: u16 = 106;
 const ID_BTN_BACK_HOME: u16 = 107;
@@ -307,6 +310,7 @@ static G_ABOUT_REG: AtomicBool = AtomicBool::new(false);
 // Opt-in headless/structured UI self-audit mode (`--ui-audit [output.json]`).
 // Zero overhead in normal GUI usage; never touches user config or network/BLE.
 static G_AUDIT_MODE: AtomicBool = AtomicBool::new(false);
+static G_DEMO_MODE: AtomicBool = AtomicBool::new(false);
 static G_AUDIT_COLLECT: AtomicBool = AtomicBool::new(false);
 static G_AUDIT_DRAW_CTRL_ID: AtomicU32 = AtomicU32::new(0);
 static G_AUDIT_DRAW_BG: AtomicU32 = AtomicU32::new(rgb(18, 20, 27));
@@ -318,7 +322,7 @@ fn audit_texts() -> &'static Mutex<Vec<AuditTextMetric>> {
 
 #[inline]
 fn maybe_save_config(cfg: &AppConfig) {
-    if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+    if !G_AUDIT_MODE.load(Ordering::Relaxed) && !G_DEMO_MODE.load(Ordering::Relaxed) {
         let _ = save_config(cfg);
     }
 }
@@ -1047,35 +1051,44 @@ fn now_hms() -> String {
     }
 }
 
-fn compute_window_layout(style: DWORD) -> (u32, i32, i32, i32, i32) {
-    compute_window_layout_with_height(style, BASE_H)
+fn compute_window_layout_with_height(style: DWORD, client_h_base: i32) -> (u32, i32, i32, i32, i32) {
+    compute_window_layout_for_scale(style, client_h_base, None)
 }
 
-fn compute_window_layout_with_height(style: DWORD, client_h_base: i32) -> (u32, i32, i32, i32, i32) {
+fn compute_window_layout_for_scale(
+    style: DWORD,
+    client_h_base: i32,
+    forced_scale: Option<u32>,
+) -> (u32, i32, i32, i32, i32) {
     unsafe {
         let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
         let work_w = (wa.right - wa.left).max(640);
         let work_h = (wa.bottom - wa.top).max(480);
 
-        let dpi = {
-            let d = get_system_dpi();
-            if d >= 96 { d } else { 96 }
+        let scale = if let Some(forced) = forced_scale {
+            forced.clamp(75, 200)
+        } else {
+            let dpi = {
+                let d = get_system_dpi();
+                if d >= 96 { d } else { 96 }
+            };
+            let mut sc_pct = ((dpi * 100 + 48) / 96).clamp(90, 200);
+
+            // Always compute scale against the full expanded height BASE_H so toggling the log panel
+            // never alters DPI scale or overflows the screen when expanding.
+            let mut rc = RECT { left: 0, top: 0, right: sc(BASE_W, sc_pct), bottom: sc(BASE_H, sc_pct) };
+            let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
+            let chrome_w = (rc.right - rc.left) - sc(BASE_W, sc_pct);
+            let chrome_h = (rc.bottom - rc.top) - sc(BASE_H, sc_pct);
+
+            let max_cw = (work_w - chrome_w - 24).max(540);
+            let max_ch = (work_h - chrome_h - 24).max(400);
+            let fit_w = ((max_cw as i64 * 100) / BASE_W as i64) as u32;
+            let fit_h = ((max_ch as i64 * 100) / BASE_H as i64) as u32;
+            sc_pct = sc_pct.min(fit_w).min(fit_h).clamp(72, 200);
+            sc_pct
         };
-        let mut scale = ((dpi * 100 + 48) / 96).clamp(90, 200);
-
-        // Always compute scale against the full expanded height BASE_H so toggling the log panel
-        // never alters DPI scale or overflows the screen when expanding.
-        let mut rc = RECT { left: 0, top: 0, right: sc(BASE_W, scale), bottom: sc(BASE_H, scale) };
-        let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-        let chrome_w = (rc.right - rc.left) - sc(BASE_W, scale);
-        let chrome_h = (rc.bottom - rc.top) - sc(BASE_H, scale);
-
-        let max_cw = (work_w - chrome_w - 24).max(540);
-        let max_ch = (work_h - chrome_h - 24).max(400);
-        let fit_w = ((max_cw as i64 * 100) / BASE_W as i64) as u32;
-        let fit_h = ((max_ch as i64 * 100) / BASE_H as i64) as u32;
-        scale = scale.min(fit_w).min(fit_h).clamp(72, 200);
 
         let mut final_rc = RECT { left: 0, top: 0, right: sc(BASE_W, scale), bottom: sc(client_h_base, scale) };
         let _ = AdjustWindowRectEx(&mut final_rc, style, 0, 0);
@@ -1085,6 +1098,62 @@ fn compute_window_layout_with_height(style: DWORD, client_h_base: i32) -> (u32, 
         let win_y = wa.top + ((work_h - win_h) / 2).max(0);
         (scale, win_x, win_y, win_w, win_h)
     }
+}
+
+/// Computes a centered, monitor-work-area-clamped outer rect `(x, y, win_w, win_h)` for any subwindow.
+pub(super) unsafe fn subwindow_centered_rect(
+    owner: HWND,
+    base_w: i32,
+    base_h: i32,
+    style: DWORD,
+) -> (i32, i32, i32, i32) {
+    let p = G_SCALE_PCT.load(Ordering::Acquire);
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: sc(base_w, p),
+        bottom: sc(base_h, p),
+    };
+    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
+    let win_w = rc.right - rc.left;
+    let win_h = rc.bottom - rc.top;
+
+    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+    let hmon = if !owner.is_null() {
+        MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
+    } else {
+        ptr::null_mut()
+    };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as DWORD,
+        ..Default::default()
+    };
+    if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
+        wa = mi.rcWork;
+    } else {
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
+    }
+    let work_w = (wa.right - wa.left).max(1);
+    let work_h = (wa.bottom - wa.top).max(1);
+    let x = wa.left + ((work_w - win_w) / 2).max(0);
+    let y = wa.top + ((work_h - win_h) / 2).max(0);
+    let max_x = (wa.right - win_w).max(wa.left);
+    let max_y = (wa.bottom - win_h).max(wa.top);
+    (x.clamp(wa.left, max_x), y.clamp(wa.top, max_y), win_w, win_h)
+}
+
+/// During `--ui-audit --scale=<pct>`, lift Win32's default monitor max-track clamp so `150%` DPI
+/// audits never get truncated by a small headless CI virtual display.
+pub(super) unsafe fn allow_audit_minmaxinfo(lparam: LPARAM) -> bool {
+    if !G_AUDIT_MODE.load(Ordering::Relaxed) || lparam == 0 {
+        return false;
+    }
+    let mmi = &mut *(lparam as *mut MINMAXINFO);
+    mmi.ptMaxTrackSize.x = 4096;
+    mmi.ptMaxTrackSize.y = 4096;
+    mmi.ptMaxSize.x = 4096;
+    mmi.ptMaxSize.y = 4096;
+    true
 }
 
 /// Intercepts ENTER in numeric/text fields before TranslateMessage -> zero Windows error beep
@@ -1243,13 +1312,50 @@ impl Drop for OwnedHandleGuard {
     }
 }
 
+/// Parses `--scale=<pct>` (or `--scale <pct>`) for deterministic `--ui-audit` runs (default `100`).
+pub fn parse_audit_scale_arg<I>(args: I) -> u32
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let raw = arg
+            .strip_prefix("--scale=")
+            .map(str::to_string)
+            .or_else(|| if arg == "--scale" { it.next() } else { None });
+        if let Some(v) = raw {
+            if let Ok(pct) = v.trim().trim_end_matches('%').parse::<u32>() {
+                return pct.clamp(75, 200);
+            }
+        }
+    }
+    100
+}
+
 pub fn run_gui() -> i32 {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(out_path) = parse_ui_audit_arg(cli_args.clone()) {
-        return run_ui_audit(&out_path);
+    if ai_consent::parse_trace_arg(cli_args.clone()) {
+        crate::trace::enable_tracing(true);
     }
-    let start_in_tray = parse_start_in_tray_arg(cli_args.clone());
-    let enable_agent_bridge = parse_agent_bridge_arg(cli_args);
+    if let Some(out_path) = parse_ui_audit_arg(cli_args.clone()) {
+        let forced_scale = parse_audit_scale_arg(cli_args);
+        return run_ui_audit(&out_path, forced_scale);
+    }
+    let demo_mode = ai_consent::parse_demo_arg(cli_args.clone());
+    let start_in_tray = !demo_mode && parse_start_in_tray_arg(cli_args.clone());
+    let enable_agent_bridge = parse_agent_bridge_arg(cli_args.clone());
+    let ai_tier = ai_consent::parse_ai_tier_arg(cli_args.clone());
+    let ai_ttl = ai_consent::parse_ai_ttl_arg(cli_args.clone());
+    let ai_tok_file = ai_consent::parse_ai_token_file_arg(cli_args)
+        .or_else(|| if enable_agent_bridge { Some(ai_consent::default_bridge_token_path()) } else { None });
+    if demo_mode {
+        G_DEMO_MODE.store(true, Ordering::Release);
+        crate::energy::set_energy_audit_mode(true);
+        let _ = crate::sim_bulb::start_global_demo_lab();
+    }
+    if enable_agent_bridge && ai_tier != ai_consent::AiTier::Off {
+        let _ = ai_consent::activate_session(ai_tier, ai_ttl, ai_tok_file);
+    }
     unsafe {
         let co_hr = CoInitializeEx(
             ptr::null_mut(),
@@ -1264,39 +1370,47 @@ pub fn run_gui() -> i32 {
         };
         InitCommonControlsEx(&icc);
 
-        let cls_name = to_wide(MAIN_WIN_CLASS_NAME);
+        let cls_name = to_wide(if demo_mode {
+            "SmartBulbLanDemoWinClass"
+        } else {
+            MAIN_WIN_CLASS_NAME
+        });
 
-        // Atomic single-instance guard via named kernel mutex: eliminates TOCTOU race
-        // between two concurrent launches competing for LAN TCP 6668.
-        let mutex_name = to_wide("Local\\SmartBulbLAN_SingleInstance");
-        let h_mutex = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
-        let already_running = !h_mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
-        let _mutex_guard = OwnedHandleGuard(h_mutex);
-
-        if already_running {
-            if !start_in_tray {
-                for _ in 0..15 {
-                    let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
-                    if !existing.is_null() && IsWindow(existing) != 0 {
-                        let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
-                        break;
+        // Atomic single-instance guard via named kernel mutex (skipped in --demo sandbox so users
+        // and AI agents can launch the virtual bulb lab cleanly alongside a running Tray instance!).
+        let _mutex_guard = if !demo_mode {
+            let mutex_name = to_wide("Local\\SmartBulbLAN_SingleInstance");
+            let h_mutex = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
+            let already_running = !h_mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
+            if already_running {
+                if !start_in_tray {
+                    for _ in 0..15 {
+                        let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
+                        if !existing.is_null() && IsWindow(existing) != 0 {
+                            let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
                     }
-                    thread::sleep(Duration::from_millis(50));
                 }
+                let _ = OwnedHandleGuard(h_mutex);
+                return 0;
             }
-            return 0;
-        }
-        // Secondary check in case an older instance without the mutex is already open
-        let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
-        if !existing.is_null() && IsWindow(existing) != 0 {
-            if !start_in_tray {
-                let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
+            let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
+            if !existing.is_null() && IsWindow(existing) != 0 {
+                if !start_in_tray {
+                    let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
+                }
+                let _ = OwnedHandleGuard(h_mutex);
+                return 0;
             }
-            return 0;
-        }
+            Some(OwnedHandleGuard(h_mutex))
+        } else {
+            None
+        };
 
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let init_h = if load_config().show_log { BASE_H } else { BASE_H_COMPACT };
+        let init_h = if demo_mode || load_config().show_log { BASE_H } else { BASE_H_COMPACT };
         let (scale_pct, win_x, win_y, win_w, win_h) = compute_window_layout_with_height(style, init_h);
         G_SCALE_PCT.store(scale_pct, Ordering::Release);
 
@@ -1320,10 +1434,17 @@ pub fn run_gui() -> i32 {
             return 1;
         }
 
-        let title = to_wide(&format!(
-            "SmartBulb-LAN v{} — Local Wi-Fi, BYOK Cloud & BLE (Rust)",
-            env!("CARGO_PKG_VERSION")
-        ));
+        let title = to_wide(&if demo_mode {
+            format!(
+                "SmartBulb-LAN v{} [DEMO LAB] — Virtual Tuya v3.5 Bulbs (127.0.0.1)",
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            format!(
+                "SmartBulb-LAN v{} — Local Wi-Fi, BYOK Cloud & BLE (Rust)",
+                env!("CARGO_PKG_VERSION")
+            )
+        });
         let hwnd = CreateWindowExW(
             0,
             cls_name.as_ptr(),

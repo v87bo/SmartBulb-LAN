@@ -24,15 +24,15 @@ const SUFFIX_AA55: u32 = 0x0000_AA55;
 const PREFIX_6699: u32 = 0x0000_6699;
 const SUFFIX_9966: u32 = 0x0000_9966;
 
-const CMD_SESS_KEY_NEG_START: u32 = 0x03;
-const CMD_SESS_KEY_NEG_RESP: u32 = 0x04;
-const CMD_SESS_KEY_NEG_FINISH: u32 = 0x05;
-const CMD_CONTROL: u32 = 0x07;
-const CMD_STATUS: u32 = 0x08;
-const CMD_HEARTBEAT: u32 = 0x09;
-const CMD_DP_QUERY: u32 = 0x0A;
-const CMD_CONTROL_NEW: u32 = 0x0D;
-const CMD_DP_QUERY_NEW: u32 = 0x10;
+pub(crate) const CMD_SESS_KEY_NEG_START: u32 = 0x03;
+pub(crate) const CMD_SESS_KEY_NEG_RESP: u32 = 0x04;
+pub(crate) const CMD_SESS_KEY_NEG_FINISH: u32 = 0x05;
+pub(crate) const CMD_CONTROL: u32 = 0x07;
+pub(crate) const CMD_STATUS: u32 = 0x08;
+pub(crate) const CMD_HEARTBEAT: u32 = 0x09;
+pub(crate) const CMD_DP_QUERY: u32 = 0x0A;
+pub(crate) const CMD_CONTROL_NEW: u32 = 0x0D;
+pub(crate) const CMD_DP_QUERY_NEW: u32 = 0x10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TuyaVersion {
@@ -996,14 +996,14 @@ pub fn encode_6699_v35(seq: u32, cmd: u32, key: &[u8; 16], plain: &[u8], iv12: &
 }
 
 #[derive(Debug)]
-struct DecodedFrame {
-    seq: u32,
-    cmd: u32,
-    ret_code: u32,
-    body: Vec<u8>,
+pub(crate) struct DecodedFrame {
+    pub(crate) seq: u32,
+    pub(crate) cmd: u32,
+    pub(crate) ret_code: u32,
+    pub(crate) body: Vec<u8>,
 }
 
-fn read_exact_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
+pub(crate) fn read_exact_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     let mut head = [0u8; 16];
     stream
         .read_exact(&mut head)
@@ -1051,7 +1051,7 @@ fn read_exact_frame(stream: &mut TcpStream) -> Result<Vec<u8>, String> {
     }
 }
 
-fn decode_frame(frame: &[u8], version: TuyaVersion, key: &[u8; 16]) -> Result<DecodedFrame, String> {
+pub(crate) fn decode_frame(frame: &[u8], version: TuyaVersion, key: &[u8; 16]) -> Result<DecodedFrame, String> {
     if frame.len() < 20 {
         return Err("Frame too short".to_string());
     }
@@ -1177,6 +1177,17 @@ impl TuyaLanClient {
         Self::connect_with_timeout(ip, device_id, local_key, version_hint, Duration::from_secs(3))
     }
 
+    pub fn connect_on_port(
+        ip: &str,
+        port: u16,
+        device_id: &str,
+        local_key: &str,
+        version: TuyaVersion,
+    ) -> Result<Self, String> {
+        let addr = format!("{ip}:{port}");
+        Self::connect_with_timeout(&addr, device_id, local_key, version.as_str(), Duration::from_secs(2))
+    }
+
     pub fn connect_with_timeout(
         ip: &str,
         device_id: &str,
@@ -1184,6 +1195,7 @@ impl TuyaLanClient {
         version_hint: &str,
         connect_timeout: Duration,
     ) -> Result<Self, String> {
+        let tr = crate::trace::TraceGuard::start(0, 0, "os.boundary", "lan_connect");
         let key16 = Zeroizing::new(key16_from_str(local_key)?);
         let versions: Vec<TuyaVersion> = match TuyaVersion::from_str_opt(version_hint) {
             Some(v) => vec![v],
@@ -1193,7 +1205,10 @@ impl TuyaLanClient {
         let mut last_err = String::new();
         for ver in versions {
             match Self::connect_with_version(ip, device_id, &key16, ver, connect_timeout) {
-                Ok(c) => return Ok(c),
+                Ok(c) => {
+                    tr.finish(true, format!("dev={device_id} ver={}", ver.as_str()));
+                    return Ok(c);
+                }
                 Err(e) => {
                     let is_unreachable = e.starts_with("Invalid IP address:")
                         || e.starts_with("TCP connect ");
@@ -1208,7 +1223,9 @@ impl TuyaLanClient {
             }
         }
         let (host, port) = crate::config::parse_ip_and_port(ip, 6668);
-        Err(format!("Could not connect to {host}:{port} ({last_err})"))
+        let err = format!("Could not connect to {host}:{port} ({last_err})");
+        tr.finish(false, &err);
+        Err(err)
     }
 
     fn connect_with_version(
@@ -1432,6 +1449,7 @@ impl TuyaLanClient {
     }
 
     pub fn query_dps(&mut self) -> Result<Map<String, Value>, String> {
+        let _tr = crate::trace::TraceGuard::start(0, 0, "wire.codec", "lan_query_dps");
         self.drain_stale()?;
         let _ = self.stream.set_read_timeout(Some(Duration::from_millis(2500)));
         let now = unix_secs();
@@ -1492,6 +1510,7 @@ impl TuyaLanClient {
     }
 
     pub fn set_dps(&mut self, dps: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+        let _tr = crate::trace::TraceGuard::start(0, 0, "wire.codec", "lan_set_dps");
         self.drain_stale()?;
         let now = unix_secs();
         let req_seq = self.seq;
@@ -1996,7 +2015,7 @@ pub fn pooled_query_dps(
     pooled_exec(ip, device_id, local_key, version_hint, |c| c.query_dps())
 }
 
-fn extract_dps_from_json(body: &[u8]) -> Result<Map<String, Value>, String> {
+pub(crate) fn extract_dps_from_json(body: &[u8]) -> Result<Map<String, Value>, String> {
     if body.is_empty() {
         return Ok(Map::new());
     }

@@ -334,14 +334,14 @@ unsafe extern "system" fn routes_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM,
                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                     );
                     let hint = if *has_ov {
-                        format!("Individual Via ON  •  Supports: {vias}")
+                        format!("Individual Via ON  •  {vias}")
                     } else {
-                        format!("Follows Group ({group_via_lbl})  •  Supports: {vias}")
+                        format!("Follows Group ({group_via_lbl})  •  {vias}")
                     };
                     draw_text(
                         hdc,
                         &hint,
-                        RECT { left: s(58), top: y0 + s(21), right: text_right, bottom: y0 + s(37) },
+                        RECT { left: s(58), top: y0 + s(20), right: text_right, bottom: y0 + s(39) },
                         if *has_ov { col_green() } else { col_muted() },
                         f_ui,
                         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

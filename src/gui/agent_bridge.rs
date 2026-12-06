@@ -6,9 +6,12 @@
 //! coordinates, button label/ID, slider, combo box, or text input — strictly over a local
 //! Windows Named Pipe (`PIPE_REJECT_REMOTE_CLIENTS`, zero TCP ports, zero external crates).
 
+use super::ai_consent::{self, AiTier};
+use super::pixel_oracle;
 use super::*;
-use serde_json::{json, Value};
-use std::collections::VecDeque;
+use serde_json::{json, Map as JsonMap, Value};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc};
 
@@ -35,13 +38,35 @@ struct AgentReply {
 
 struct AgentDispatch {
     req: Value,
+    tier: AiTier,
     reply_tx: mpsc::SyncSender<AgentReply>,
     cancelled: Arc<AtomicBool>,
 }
 
+#[derive(Clone)]
+struct CompactCtrlSnap {
+    id: u16,
+    name: String,
+    value: String,
+    enabled: bool,
+    rect: [i32; 4],
+}
+
+#[derive(Clone)]
+struct CompactWindowSnap {
+    state_hash: String,
+    bulb_json: Value,
+    controls: HashMap<u16, CompactCtrlSnap>,
+}
+
 static AGENT_QUEUE: OnceLock<Mutex<VecDeque<AgentDispatch>>> = OnceLock::new();
+static LAST_SNAPS: OnceLock<Mutex<HashMap<String, CompactWindowSnap>>> = OnceLock::new();
 static G_AGENT_STOP: AtomicBool = AtomicBool::new(false);
 static G_AGENT_RUNNING: AtomicBool = AtomicBool::new(false);
+
+fn last_snaps() -> &'static Mutex<HashMap<String, CompactWindowSnap>> {
+    LAST_SNAPS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 fn agent_queue() -> &'static Mutex<VecDeque<AgentDispatch>> {
     AGENT_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
@@ -210,21 +235,50 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
             let line = String::from_utf8_lossy(&req_bytes);
             let trimmed = line.trim();
             let resp_val = if trimmed.is_empty() {
-                json!({ "ok": false, "error": "Empty agent command" })
+                json!({ "ok": false, "error_code": "ERR_EMPTY_CMD", "error": "Empty agent command" })
             } else {
                 match serde_json::from_str::<Value>(trimmed) {
                     Ok(v) => {
-                        let action = v["action"].as_str().unwrap_or("");
-                        if action == "wait_idle" {
-                            let timeout_ms = v["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 60_000);
-                            handle_wait_idle(hwnd_raw, timeout_ms)
-                        } else if action == "dialog" {
-                            handle_modal_dialog_on_pipe_thread(&v)
-                        } else {
-                            dispatch_to_ui_thread(hwnd_raw, v)
+                        let token = v["token"].as_str().unwrap_or("");
+                        match ai_consent::verify_token_ct(token) {
+                            Err((code, msg)) => json!({ "ok": false, "error_code": code, "error": msg }),
+                            Ok(tier) => {
+                                let action = v["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+                                let win_name = v["window"].as_str().unwrap_or("main");
+                                if let Err((code, msg)) = ai_consent::authorize_action(tier, &action, None, win_name) {
+                                    json!({ "ok": false, "error_code": code, "error": msg, "ai_tier": tier.code_name() })
+                                } else if action == "wait_idle" {
+                                    let timeout_ms = v["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 60_000);
+                                    handle_wait_idle(hwnd_raw, timeout_ms)
+                                } else if action == "dialog" {
+                                    handle_modal_dialog_on_pipe_thread(&v)
+                                } else {
+                                    let want_wait = v["wait"].as_bool().unwrap_or(false)
+                                        && matches!(action.as_str(), "click" | "click_xy" | "set_slider" | "select" | "type");
+                                    let wait_ms = v["timeout_ms"].as_u64().unwrap_or(6_000).clamp(100, 30_000);
+                                    let mut r = dispatch_to_ui_thread(hwnd_raw, v.clone(), tier);
+                                    if want_wait && r["ok"].as_bool() == Some(true) {
+                                        thread::sleep(Duration::from_millis(40));
+                                        let idle = handle_wait_idle(hwnd_raw, wait_ms);
+                                        let post = dispatch_to_ui_thread(
+                                            hwnd_raw,
+                                            json!({ "action": "inspect", "window": win_name }),
+                                            tier,
+                                        );
+                                        r["waited_idle"] = Value::Bool(idle["ok"].as_bool() == Some(true));
+                                        if let Some(h) = post.get("state_hash").cloned() {
+                                            r["state_hash"] = h;
+                                        }
+                                        if let Some(b) = post.get("bulb_state").cloned() {
+                                            r["bulb_state"] = b;
+                                        }
+                                    }
+                                    r
+                                }
+                            }
                         }
                     }
-                    Err(e) => json!({ "ok": false, "error": format!("Invalid JSON command: {e}") }),
+                    Err(e) => json!({ "ok": false, "error_code": "ERR_INVALID_JSON", "error": format!("Invalid JSON command: {e}") }),
                 }
             };
 
@@ -276,21 +330,22 @@ fn finish_pending_png(cap: PendingPngCapture) -> Result<(String, usize), String>
     Ok((cap.display_path, png.len()))
 }
 
-fn dispatch_to_ui_thread(hwnd_raw: usize, req: Value) -> Value {
+fn dispatch_to_ui_thread(hwnd_raw: usize, req: Value, tier: AiTier) -> Value {
     let hw = hwnd_raw as HWND;
     if hw.is_null() || unsafe { IsWindow(hw) } == 0 {
-        return json!({ "ok": false, "error": "GUI window is no longer running." });
+        return json!({ "ok": false, "error_code": "ERR_WINDOW_CLOSED", "error": "GUI window is no longer running." });
     }
     let (tx, rx) = mpsc::sync_channel::<AgentReply>(1);
     let cancelled = Arc::new(AtomicBool::new(false));
     if let Ok(mut q) = agent_queue().lock() {
         q.push_back(AgentDispatch {
             req,
+            tier,
             reply_tx: tx,
             cancelled: Arc::clone(&cancelled),
         });
     } else {
-        return json!({ "ok": false, "error": "Agent queue lock poisoned." });
+        return json!({ "ok": false, "error_code": "ERR_INTERNAL", "error": "Agent queue lock poisoned." });
     }
     unsafe {
         let _ = PostMessageW(hw, WM_APP_AGENT_CMD, 0, 0);
@@ -360,7 +415,7 @@ unsafe fn read_window_text_timeout(hwnd: HWND) -> String {
 fn handle_wait_idle(hwnd_raw: usize, timeout_ms: u64) -> Value {
     let t0 = Instant::now();
     loop {
-        let snap = dispatch_to_ui_thread(hwnd_raw, json!({ "action": "ping" }));
+        let snap = dispatch_to_ui_thread(hwnd_raw, json!({ "action": "ping" }), AiTier::AuditOnly);
         if snap["ok"].as_bool() != Some(true) {
             return snap;
         }
@@ -468,7 +523,7 @@ pub(super) unsafe fn process_pending_agent_commands(main_hwnd: HWND) {
         if item.cancelled.load(Ordering::Acquire) {
             continue;
         }
-        let resp = execute_agent_action_on_ui(main_hwnd, &item.req);
+        let resp = execute_agent_action_on_ui(main_hwnd, &item.req, item.tier);
         let _ = item.reply_tx.send(resp);
     }
 }
@@ -686,17 +741,107 @@ unsafe fn log_agent_activity(msg: String) {
     let upd = UI.with(|cell| {
         cell.borrow_mut()
             .as_mut()
-            .map(|st| st.push_log(format!("[Agent] {msg}")))
+            .map(|st| st.push_log(format!("[AI] {msg}")))
     });
     if let Some((hl, txt)) = upd {
         sync_log_control(hl, &txt);
     }
 }
 
-unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply {
+fn short_class_code(cls: &str) -> &'static str {
+    if cls.eq_ignore_ascii_case("Button") {
+        "btn"
+    } else if cls.eq_ignore_ascii_case("Edit") {
+        "edit"
+    } else if cls.eq_ignore_ascii_case("ComboBox") {
+        "combo"
+    } else if cls.eq_ignore_ascii_case("msctls_trackbar32") {
+        "slider"
+    } else {
+        "ctrl"
+    }
+}
+
+fn current_bulb_json() -> Value {
+    UI.with(|cell| {
+        let g = cell.borrow();
+        if let Some(st) = g.as_ref() {
+            json!({
+                "power": st.bulb.power,
+                "online": st.bulb.online,
+                "work_mode": st.bulb.work_mode,
+                "brightness_pct": st.bulb.brightness_pct,
+                "temp_pct": st.bulb.temp_pct,
+                "rgb": [st.bulb.rgb.0, st.bulb.rgb.1, st.bulb.rgb.2],
+                "scene_index": st.bulb.scene_index,
+                "countdown_sec": st.bulb.countdown_sec,
+            })
+        } else {
+            json!({})
+        }
+    })
+}
+
+fn compute_window_state_hash(
+    canon: &str,
+    cw: i32,
+    ch: i32,
+    controls: &[LiveControlInfo],
+    bulb_json: &Value,
+) -> String {
+    let mut h = Sha256::new();
+    h.update(canon.as_bytes());
+    h.update(cw.to_le_bytes());
+    h.update(ch.to_le_bytes());
+    for c in controls.iter().filter(|c| c.visible) {
+        h.update(c.id.to_le_bytes());
+        h.update([u8::from(c.enabled)]);
+        h.update(c.name.as_bytes());
+        h.update([0]);
+        h.update(c.value.as_bytes());
+        h.update([0]);
+        for v in c.rect {
+            h.update(v.to_le_bytes());
+        }
+    }
+    h.update(bulb_json.to_string().as_bytes());
+    let dig = h.finalize();
+    crate::util::hex_lower(&dig[..8])
+}
+
+fn build_compact_snap(
+    canon: &str,
+    cw: i32,
+    ch: i32,
+    controls: &[LiveControlInfo],
+    bulb_json: Value,
+) -> CompactWindowSnap {
+    let state_hash = compute_window_state_hash(canon, cw, ch, controls, &bulb_json);
+    let mut map = HashMap::new();
+    for c in controls.iter().filter(|c| c.visible) {
+        map.insert(
+            c.id,
+            CompactCtrlSnap {
+                id: c.id,
+                name: c.name.clone(),
+                value: c.value.clone(),
+                enabled: c.enabled,
+                rect: c.rect,
+            },
+        );
+    }
+    CompactWindowSnap {
+        state_hash,
+        bulb_json,
+        controls: map,
+    }
+}
+
+unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier) -> AgentReply {
     let reply = |json: Value| AgentReply { json, pending_png: None };
     let action = req["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
     let win_name = req["window"].as_str().unwrap_or("main");
+    let _tr = crate::trace::TraceGuard::start(0, 0, "ai.bridge", format!("bridge_{action}"));
 
     match action.as_str() {
         "ping" => {
@@ -706,17 +851,292 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                     .map(|s| (s.busy, s.busy_text.clone(), s.scale_pct))
                     .unwrap_or((false, String::new(), 100))
             });
+            let proc_h = GetCurrentProcess();
             reply(json!({
                 "ok": true,
                 "bridge": "SmartBulbLAN_AgentBridge",
+                "schema_version": 3,
                 "version": env!("CARGO_PKG_VERSION"),
+                "ai_tier": tier.code_name(),
+                "ttl_remaining_s": ai_consent::remaining_ttl_secs(),
+                "demo_mode": G_DEMO_MODE.load(Ordering::Relaxed),
+                "trace_enabled": crate::trace::is_tracing_enabled(),
                 "main_visible": IsWindowVisible(main_hwnd) != 0,
                 "busy": busy,
                 "busy_text": busy_text,
                 "scale_pct": scale_pct,
+                "gdi_objects": GetGuiResources(proc_h, GR_GDIOBJECTS),
+                "user_objects": GetGuiResources(proc_h, GR_USEROBJECTS),
                 "open_windows": open_windows_list(main_hwnd),
             }))
         }
+        "gdi_stats" => {
+            let proc_h = GetCurrentProcess();
+            reply(json!({
+                "ok": true,
+                "gdi_objects": GetGuiResources(proc_h, GR_GDIOBJECTS),
+                "user_objects": GetGuiResources(proc_h, GR_USEROBJECTS),
+                "open_windows": open_windows_list(main_hwnd),
+            }))
+        }
+        "trace" => {
+            let mode = req["mode"].as_str().unwrap_or("dump").trim().to_ascii_lowercase();
+            match mode.as_str() {
+                "on" | "enable" => {
+                    crate::trace::enable_tracing(true);
+                    reply(json!({ "ok": true, "trace_enabled": true }))
+                }
+                "off" | "disable" => {
+                    crate::trace::enable_tracing(false);
+                    reply(json!({ "ok": true, "trace_enabled": false }))
+                }
+                "clear" => {
+                    crate::trace::clear_trace();
+                    reply(json!({ "ok": true, "cleared": true }))
+                }
+                _ => {
+                    let since = req["since_seq"].as_u64().unwrap_or(0);
+                    let limit = req["limit"].as_u64().unwrap_or(100) as usize;
+                    let (events, ndjson) = crate::trace::snapshot_events(since, limit);
+                    reply(json!({
+                        "ok": true,
+                        "trace_enabled": crate::trace::is_tracing_enabled(),
+                        "count": events.len(),
+                        "events": events,
+                        "ndjson": ndjson,
+                    }))
+                }
+            }
+        }
+        "sim_status" => {
+            let snaps = crate::sim_bulb::demo_lab_snapshots();
+            reply(json!({
+                "ok": true,
+                "demo_mode": G_DEMO_MODE.load(Ordering::Relaxed),
+                "bulbs": snaps,
+            }))
+        }
+        "sim_fault" => {
+            let idx = req["index"].as_u64().unwrap_or(0) as usize;
+            let faults = crate::sim_bulb::SimFaultConfig {
+                latency_ms: req["latency_ms"].as_u64().unwrap_or(0),
+                offline: req["offline"].as_bool().unwrap_or(false),
+                drop_acks: req["drop_acks"].as_bool().unwrap_or(false),
+                reject_commands: req["reject_commands"].as_bool().unwrap_or(false),
+            };
+            match crate::sim_bulb::demo_lab_set_faults(idx, faults) {
+                Ok(snap) => reply(json!({ "ok": true, "bulb": snap })),
+                Err(e) => reply(json!({ "ok": false, "error_code": "ERR_SIM", "error": e })),
+            }
+        }
+        "sim_push" => {
+            let idx = req["index"].as_u64().unwrap_or(0) as usize;
+            let dps = req["dps"].as_object().cloned().unwrap_or_default();
+            match crate::sim_bulb::demo_lab_inject_push(idx, dps) {
+                Ok(snap) => reply(json!({ "ok": true, "bulb": snap })),
+                Err(e) => reply(json!({ "ok": false, "error_code": "ERR_SIM", "error": e })),
+            }
+        }
+        "inspect" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let mut cr = RECT::default();
+                GetClientRect(hw, &mut cr);
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let controls = collect_window_controls(hw);
+                let bulb_json = current_bulb_json();
+                let snap = build_compact_snap(canon, cw, ch, &controls, bulb_json.clone());
+                let state_hash = snap.state_hash.clone();
+                if let Ok(mut m) = last_snaps().lock() {
+                    m.insert(canon.to_string(), snap);
+                }
+
+                let fw = cw as f64;
+                let fh = ch as f64;
+                let rn = |v: f64| (v * 1000.0).round() / 1000.0;
+                let compact_ctrls: Vec<Value> = controls
+                    .iter()
+                    .filter(|c| c.visible)
+                    .map(|c| {
+                        let mut obj = JsonMap::new();
+                        obj.insert("id".to_string(), Value::from(c.id));
+                        obj.insert("c".to_string(), Value::from(short_class_code(&c.class)));
+                        obj.insert("n".to_string(), Value::from(c.name.clone()));
+                        if !c.value.is_empty() {
+                            obj.insert("v".to_string(), Value::from(c.value.clone()));
+                        }
+                        if !c.enabled {
+                            obj.insert("en".to_string(), Value::Bool(false));
+                        }
+                        obj.insert(
+                            "nr".to_string(),
+                            json!([
+                                rn(c.rect[0] as f64 / fw),
+                                rn(c.rect[1] as f64 / fh),
+                                rn(c.rect[2] as f64 / fw),
+                                rn(c.rect[3] as f64 / fh),
+                            ]),
+                        );
+                        Value::Object(obj)
+                    })
+                    .collect();
+
+                let pixel_summary = if req["pixels"].as_bool().unwrap_or(false) {
+                    let redact: Vec<[i32; 4]> = controls
+                        .iter()
+                        .filter(|c| c.visible && is_sensitive_ctrl_id(c.id))
+                        .map(|c| c.rect)
+                        .collect();
+                    match capture_window_bgra(hw, cw, ch, &redact) {
+                        Ok(bgra) => {
+                            let (br, bg, bb) = colorref_to_rgb(col_card());
+                            let mut suspects = Vec::new();
+                            let mut sampled = 0usize;
+                            for c in controls.iter().filter(|c| c.visible && c.class.eq_ignore_ascii_case("Button")) {
+                                let st = pixel_oracle::analyze_control_region(&bgra, cw, ch, c.rect, [br, bg, bb]);
+                                sampled += 1;
+                                if st.invisible_suspect {
+                                    suspects.push(json!({ "id": c.id, "name": c.name, "delta_e": st.delta_e_vs_bg, "stddev": st.stddev_luma }));
+                                }
+                            }
+                            let win_dhash = format!("{:016x}", pixel_oracle::compute_region_dhash(&bgra, cw, ch, [0, 0, cw, ch]));
+                            Some(json!({ "sampled": sampled, "invisible_suspects": suspects, "window_dhash": win_dhash }))
+                        }
+                        Err(e) => Some(json!({ "error": e })),
+                    }
+                } else {
+                    None
+                };
+
+                let proc_h = GetCurrentProcess();
+                reply(json!({
+                    "ok": true,
+                    "w": canon,
+                    "sz": [cw, ch],
+                    "theme": if is_light_theme() { "light" } else { "dark" },
+                    "ai_tier": tier.code_name(),
+                    "demo": G_DEMO_MODE.load(Ordering::Relaxed),
+                    "state_hash": state_hash,
+                    "gdi": GetGuiResources(proc_h, GR_GDIOBJECTS),
+                    "user": GetGuiResources(proc_h, GR_USEROBJECTS),
+                    "bulb_state": bulb_json,
+                    "open_windows": open_windows_list(main_hwnd),
+                    "controls": compact_ctrls,
+                    "pixels": pixel_summary,
+                }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error_code": "ERR_WINDOW_NOT_OPEN", "error": e })),
+        },
+        "pixel_probe" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let mut cr = RECT::default();
+                GetClientRect(hw, &mut cr);
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let controls = collect_window_controls(hw);
+                let redact: Vec<[i32; 4]> = controls
+                    .iter()
+                    .filter(|c| c.visible && is_sensitive_ctrl_id(c.id))
+                    .map(|c| c.rect)
+                    .collect();
+                match capture_window_bgra(hw, cw, ch, &redact) {
+                    Ok(bgra) => {
+                        let (br, bg, bb) = colorref_to_rgb(col_card());
+                        let filter_id = req["control_id"].as_u64().map(|v| v as u16);
+                        let mut probes = Vec::new();
+                        let mut invisible_count = 0usize;
+                        for c in controls.iter().filter(|c| {
+                            c.visible && filter_id.is_none_or(|fid| fid == c.id)
+                        }) {
+                            let stats = pixel_oracle::analyze_control_region(&bgra, cw, ch, c.rect, [br, bg, bb]);
+                            if stats.invisible_suspect {
+                                invisible_count += 1;
+                            }
+                            probes.push(json!({
+                                "id": c.id,
+                                "name": c.name,
+                                "stats": stats,
+                            }));
+                        }
+                        let win_dhash = format!("{:016x}", pixel_oracle::compute_region_dhash(&bgra, cw, ch, [0, 0, cw, ch]));
+                        reply(json!({
+                            "ok": true,
+                            "window": canon,
+                            "window_dhash": win_dhash,
+                            "probed": probes.len(),
+                            "invisible_suspects": invisible_count,
+                            "controls": probes,
+                        }))
+                    }
+                    Err(e) => reply(json!({ "ok": false, "error_code": "ERR_CAPTURE", "error": e })),
+                }
+            }
+            Err(e) => reply(json!({ "ok": false, "error_code": "ERR_WINDOW_NOT_OPEN", "error": e })),
+        },
+        "diff" => match resolve_target_window(main_hwnd, win_name) {
+            Ok((canon, hw)) => {
+                let mut cr = RECT::default();
+                GetClientRect(hw, &mut cr);
+                let cw = (cr.right - cr.left).max(1);
+                let ch = (cr.bottom - cr.top).max(1);
+                let controls = collect_window_controls(hw);
+                let bulb_json = current_bulb_json();
+                let cur = build_compact_snap(canon, cw, ch, &controls, bulb_json);
+                let prev = last_snaps()
+                    .lock()
+                    .ok()
+                    .and_then(|mut m| m.insert(canon.to_string(), cur.clone()));
+
+                let Some(old) = prev else {
+                    return reply(json!({
+                        "ok": true,
+                        "window": canon,
+                        "baseline_created": true,
+                        "state_hash": cur.state_hash,
+                        "changed_count": cur.controls.len(),
+                    }));
+                };
+
+                let mut added = Vec::new();
+                let mut removed = Vec::new();
+                let mut changed = Vec::new();
+                for (id, c) in &cur.controls {
+                    match old.controls.get(id) {
+                        None => added.push(json!({ "id": c.id, "n": c.name, "v": c.value })),
+                        Some(p) => {
+                            if p.name != c.name || p.value != c.value || p.enabled != c.enabled || p.rect != c.rect {
+                                changed.push(json!({
+                                    "id": c.id,
+                                    "n": c.name,
+                                    "prev_v": p.value,
+                                    "v": c.value,
+                                    "en": c.enabled,
+                                }));
+                            }
+                        }
+                    }
+                }
+                for (id, p) in &old.controls {
+                    if !cur.controls.contains_key(id) {
+                        removed.push(json!({ "id": p.id, "n": p.name }));
+                    }
+                }
+                let bulb_changed = old.bulb_json != cur.bulb_json;
+                reply(json!({
+                    "ok": true,
+                    "window": canon,
+                    "prev_hash": old.state_hash,
+                    "state_hash": cur.state_hash,
+                    "unchanged": old.state_hash == cur.state_hash,
+                    "bulb_changed": bulb_changed,
+                    "bulb_state": if bulb_changed { cur.bulb_json } else { Value::Null },
+                    "added": added,
+                    "removed": removed,
+                    "changed": changed,
+                }))
+            }
+            Err(e) => reply(json!({ "ok": false, "error_code": "ERR_WINDOW_NOT_OPEN", "error": e })),
+        },
         "show" => {
             tray_show_window(main_hwnd);
             reply(json!({ "ok": true, "visible": IsWindowVisible(main_hwnd) != 0 }))
@@ -820,16 +1240,28 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                                     redact_rects.push([sc(140, p), sc(236, p), sc(380, p), sc(476, p)]);
                                 }
                                 match capture_window_bgra(hw, cw, ch, &redact_rects) {
-                                    Ok(bgra) => (
-                                        Some(PendingPngCapture {
-                                            cw,
-                                            ch,
-                                            bgra,
-                                            out_path: safe_path,
-                                            display_path: p_str.to_string(),
-                                        }),
-                                        None,
-                                    ),
+                                    Ok(bgra) => {
+                                        let crop_spec = req["crop"].as_str().map(str::trim).filter(|s| !s.is_empty());
+                                        let (out_w, out_h, out_bgra) = if let Some(spec) = crop_spec {
+                                            if let Some(crect) = pixel_oracle::resolve_named_crop(spec, cw, ch) {
+                                                pixel_oracle::crop_bgra(&bgra, cw, ch, crect).unwrap_or((cw, ch, bgra))
+                                            } else {
+                                                (cw, ch, bgra)
+                                            }
+                                        } else {
+                                            (cw, ch, bgra)
+                                        };
+                                        (
+                                            Some(PendingPngCapture {
+                                                cw: out_w,
+                                                ch: out_h,
+                                                bgra: out_bgra,
+                                                out_path: safe_path,
+                                                display_path: p_str.to_string(),
+                                            }),
+                                            None,
+                                        )
+                                    }
                                     Err(e) => (None, Some(e)),
                                 }
                             } else {
@@ -888,6 +1320,7 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                     }
                 });
 
+                let state_hash = compute_window_state_hash(canon, cw, ch, &controls, &bulb_json);
                 AgentReply {
                     json: json!({
                         "ok": png_err.is_none(),
@@ -897,6 +1330,8 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                         "client_w": cw,
                         "client_h": ch,
                         "scale_pct": scale_pct,
+                        "ai_tier": tier.code_name(),
+                        "state_hash": state_hash,
                         "busy": busy,
                         "busy_text": busy_text,
                         "open_windows": open_windows_list(main_hwnd),
@@ -922,16 +1357,34 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                 };
                 let preview_only = req["preview_only"].as_bool().unwrap_or(false);
                 let controls = collect_window_controls(hw);
+                if let Some(exp) = req["expect_hash"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let mut cr = RECT::default();
+                    GetClientRect(hw, &mut cr);
+                    let actual = compute_window_state_hash(canon, (cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1), &controls, &current_bulb_json());
+                    if actual != exp {
+                        return reply(json!({
+                            "ok": false,
+                            "error_code": "ERR_STALE_STATE_HASH",
+                            "expected_hash": exp,
+                            "actual_hash": actual,
+                            "error": format!("Stale UI state_hash (expected {exp}, actual {actual}). Re-inspect before acting.")
+                        }));
+                    }
+                }
                 let hit = controls.into_iter().find(|c| {
                     c.visible && x >= c.rect[0] && x <= c.rect[2] && y >= c.rect[1] && y <= c.rect[3]
                 });
                 let Some(ctrl) = hit else {
                     return reply(json!({
                         "ok": false,
+                        "error_code": "ERR_CONTROL_NOT_FOUND",
                         "window": canon,
                         "error": format!("No visible control at ({x}, {y}) in window '{canon}'.")
                     }));
                 };
+                if let Err((code, msg)) = ai_consent::authorize_action(tier, "click_xy", Some(ctrl.id), canon) {
+                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                }
                 if !ctrl.enabled {
                     return reply(json!({
                         "ok": false,
@@ -986,6 +1439,20 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                     return reply(json!({ "ok": false, "error": "Missing 'target' (button ID or label)." }));
                 }
                 let controls = collect_window_controls(hw);
+                if let Some(exp) = req["expect_hash"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let mut cr = RECT::default();
+                    GetClientRect(hw, &mut cr);
+                    let actual = compute_window_state_hash(canon, (cr.right - cr.left).max(1), (cr.bottom - cr.top).max(1), &controls, &current_bulb_json());
+                    if actual != exp {
+                        return reply(json!({
+                            "ok": false,
+                            "error_code": "ERR_STALE_STATE_HASH",
+                            "expected_hash": exp,
+                            "actual_hash": actual,
+                            "error": format!("Stale UI state_hash (expected {exp}, actual {actual}). Re-inspect before acting.")
+                        }));
+                    }
+                }
                 let target_id = target.parse::<u16>().ok();
                 let target_low = target.to_ascii_lowercase();
                 let found = controls
@@ -1006,13 +1473,18 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                 let Some(ctrl) = found else {
                     return reply(json!({
                         "ok": false,
+                        "error_code": "ERR_CONTROL_NOT_FOUND",
                         "window": canon,
                         "error": format!("No visible button matching '{target}' in window '{canon}'.")
                     }));
                 };
+                if let Err((code, msg)) = ai_consent::authorize_action(tier, "click", Some(ctrl.id), canon) {
+                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                }
                 if !ctrl.enabled {
                     return reply(json!({
                         "ok": false,
+                        "error_code": "ERR_CONTROL_DISABLED",
                         "window": canon,
                         "error": format!("Button '{}' (id={}) is disabled.", ctrl.name, ctrl.id),
                     }));
@@ -1077,8 +1549,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                     .into_iter()
                     .find(|c| c.visible && c.class.eq_ignore_ascii_case("ComboBox") && target_id == Some(c.id));
                 let Some(ctrl) = found else {
-                    return reply(json!({ "ok": false, "error": format!("ComboBox '{target}' not found in '{canon}'.") }));
+                    return reply(json!({ "ok": false, "error_code": "ERR_CONTROL_NOT_FOUND", "error": format!("ComboBox '{target}' not found in '{canon}'.") }));
                 };
+                if let Err((code, msg)) = ai_consent::authorize_action(tier, "select", Some(ctrl.id), canon) {
+                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                }
                 if !ctrl.enabled {
                     return reply(json!({ "ok": false, "error": format!("ComboBox '{}' is disabled.", ctrl.name) }));
                 }
@@ -1127,8 +1602,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
                     .into_iter()
                     .find(|c| c.visible && c.class.eq_ignore_ascii_case("Edit") && target_id == Some(c.id));
                 let Some(ctrl) = found else {
-                    return reply(json!({ "ok": false, "error": format!("Edit field '{target}' not found in '{canon}'.") }));
+                    return reply(json!({ "ok": false, "error_code": "ERR_CONTROL_NOT_FOUND", "error": format!("Edit field '{target}' not found in '{canon}'.") }));
                 };
+                if let Err((code, msg)) = ai_consent::authorize_action(tier, "type", Some(ctrl.id), canon) {
+                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                }
                 if !ctrl.enabled {
                     return reply(json!({ "ok": false, "error": format!("Edit field '{}' is disabled.", ctrl.name) }));
                 }
@@ -1152,7 +1630,8 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value) -> AgentReply
         },
         other => reply(json!({
             "ok": false,
-            "error": format!("Unknown agent action '{other}'. Supported: ping, look, click_xy, click, set_slider, select, type, open, close, show, hide, wait_idle, dialog.")
+            "error_code": "ERR_UNKNOWN_ACTION",
+            "error": format!("Unknown agent action '{other}'. Supported: ping, inspect, diff, pixel_probe, look, click_xy, click, set_slider, select, type, open, close, show, hide, wait_idle, dialog, trace, gdi_stats, sim_status, sim_fault, sim_push.")
         })),
     }
 }

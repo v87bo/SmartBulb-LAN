@@ -12,7 +12,9 @@ pub(crate) mod http;
 #[path = "platform/http_stub.rs"]
 pub(crate) mod http;
 pub mod platform;
+pub mod sim_bulb;
 pub mod tls_psk;
+pub mod trace;
 pub mod tuya_cloud;
 pub mod tuya_cloud_ext;
 pub mod tuya_lan;

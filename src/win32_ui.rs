@@ -480,6 +480,20 @@ pub struct SECURITY_ATTRIBUTES {
     pub bInheritHandle: BOOL,
 }
 
+pub const WM_GETMINMAXINFO: UINT = 0x0024;
+pub const GR_GDIOBJECTS: DWORD = 0;
+pub const GR_USEROBJECTS: DWORD = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MINMAXINFO {
+    pub ptReserved: POINT,
+    pub ptMaxSize: POINT,
+    pub ptMaxPosition: POINT,
+    pub ptMinTrackSize: POINT,
+    pub ptMaxTrackSize: POINT,
+}
+
 #[link(name = "advapi32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
 extern "system" {
     pub fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -905,7 +919,9 @@ extern "system" {
     pub fn SetFocus(hWnd: HWND) -> HWND;
     pub fn GetFocus() -> HWND;
     pub fn MonitorFromPoint(pt: POINT, dwFlags: DWORD) -> HMONITOR;
+    pub fn MonitorFromWindow(hwnd: HWND, dwFlags: DWORD) -> HMONITOR;
     pub fn GetMonitorInfoW(hMonitor: HMONITOR, lpmi: *mut MONITORINFO) -> BOOL;
+    pub fn GetGuiResources(hProcess: HANDLE, uiFlags: DWORD) -> DWORD;
     pub fn ScreenToClient(hWnd: HWND, lpPoint: *mut POINT) -> BOOL;
     pub fn EnumWindows(
         lpEnumFunc: Option<unsafe extern "system" fn(HWND, LPARAM) -> BOOL>,

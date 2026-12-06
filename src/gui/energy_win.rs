@@ -696,7 +696,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         draw_text(
             mem_dc,
             title,
-            RECT { left: x0 + s(10), top: s(64), right: x1 - s(8), bottom: s(80) },
+            RECT { left: x0 + s(10), top: s(63), right: x1 - s(8), bottom: s(82) },
             col_muted(),
             f_bold,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -704,7 +704,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         draw_text(
             mem_dc,
             big,
-            RECT { left: x0 + s(10), top: s(80), right: x1 - s(8), bottom: s(108) },
+            RECT { left: x0 + s(10), top: s(82), right: x1 - s(8), bottom: s(106) },
             *accent,
             f_kpi,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -712,7 +712,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         draw_text(
             mem_dc,
             sub,
-            RECT { left: x0 + s(10), top: s(108), right: x1 - s(8), bottom: s(124) },
+            RECT { left: x0 + s(10), top: s(106), right: x1 - s(8), bottom: s(125) },
             col_muted(),
             f_ui,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -790,7 +790,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         draw_text(
             mem_dc,
             &y_lbl,
-            RECT { left: s(20), top: gy - s(8), right: plot_l - s(6), bottom: gy + s(8) },
+            RECT { left: s(20), top: gy - s(10), right: plot_l - s(6), bottom: gy + s(10) },
             col_muted(),
             f_ui,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
@@ -903,6 +903,12 @@ unsafe extern "system" fn energy_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let p = G_SCALE_PCT.load(Ordering::Acquire);
             let s = |v: i32| sc(v, p);
@@ -1405,32 +1411,17 @@ pub(super) unsafe fn open_energy_window(owner: HWND) {
         }
     }
 
-    let p = G_SCALE_PCT.load(Ordering::Acquire);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: sc(ENG_BASE_W, p),
-        bottom: sc(ENG_BASE_H, p),
-    };
-    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-    let win_w = rc.right - rc.left;
-    let win_h = rc.bottom - rc.top;
-
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let x = wa.left + ((wa.right - wa.left) - win_w) / 2;
-    let y = wa.top + ((wa.bottom - wa.top) - win_h) / 2;
-
-    let title = to_wide("Energy Monitor & Bulb Info — Power, Usage & Diagnostics");
     let real_owner = resolve_main_owner(owner);
+    let (x, y, win_w, win_h) = subwindow_centered_rect(real_owner, ENG_BASE_W, ENG_BASE_H, style);
+    let title = to_wide("Energy Monitor & Bulb Info — Power, Usage & Diagnostics");
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),
         title.as_ptr(),
         style,
-        x.max(wa.left),
-        y.max(wa.top),
+        x,
+        y,
         win_w,
         win_h,
         real_owner,

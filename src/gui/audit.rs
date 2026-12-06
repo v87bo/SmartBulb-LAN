@@ -32,6 +32,7 @@ struct AuditControl {
     name: String,
     enabled: bool,
     rect: [i32; 4],
+    nrect: [f64; 4],
     #[serde(skip_serializing_if = "Option::is_none")]
     value: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -84,6 +85,8 @@ struct AuditSummary {
     text_overflows: usize,
     low_contrast: usize,
     unlabeled_buttons: usize,
+    gdi_objects_delta: i32,
+    user_objects_delta: i32,
     interactions_total: usize,
     interaction_failures: usize,
     total_issues: usize,
@@ -491,12 +494,23 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
             name = read_window_text_raw(child);
         }
 
+        let fw = cw.max(1) as f64;
+        let fh = ch.max(1) as f64;
+        let rn = |v: f64| (v * 1000.0).round() / 1000.0;
+        let nrect = [
+            rn(rect[0] as f64 / fw),
+            rn(rect[1] as f64 / fh),
+            rn(rect[2] as f64 / fw),
+            rn(rect[3] as f64 / fh),
+        ];
+
         controls.push(AuditControl {
             id,
             class,
             name,
             enabled,
             rect,
+            nrect,
             value,
             items,
             selected_index,
@@ -556,7 +570,7 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
     }
 }
 
-pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
+pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32 {
     G_AUDIT_MODE.store(true, Ordering::Release);
     crate::energy::set_energy_audit_mode(true);
     let exit_code = unsafe {
@@ -568,7 +582,8 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
         InitCommonControlsEx(&icc);
 
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-        let (scale_pct, win_x, win_y, win_w, win_h) = compute_window_layout(style);
+        let (scale_pct, win_x, win_y, win_w, win_h) =
+            compute_window_layout_for_scale(style, BASE_H, Some(forced_scale));
         G_SCALE_PCT.store(scale_pct, Ordering::Release);
 
         let hinst = GetModuleHandleW(ptr::null());
@@ -628,6 +643,16 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
         let home_rep = inspect_window(hwnd, "Main_Home", scale_pct);
         let expanded_h = home_rep.client_size[1];
         windows.push(home_rep);
+
+        // Warm up cached icons/subwindow classes once, then snapshot baseline GDI & USER handle counts
+        // to mathematically verify 0 kernel GDI/USER leaks across all subwindows and Dark <-> Light switches.
+        let _ = ensure_tray_icons();
+        let _ = get_app_icon_pair();
+        let proc_h = GetCurrentProcess();
+        let gdi_before = GetGuiResources(proc_h, GR_GDIOBJECTS) as i32;
+        let user_before = GetGuiResources(proc_h, GR_USEROBJECTS) as i32;
+        let mut gdi_mid = gdi_before;
+        let mut user_mid = user_before;
 
         // Toggle Activity Log OFF -> verify compact height + hidden Edit + 0 layout issues, then restore!
         SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_TOGGLE_LOG as usize), 0);
@@ -1269,6 +1294,9 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
 
             SendMessageW(eng_hw, WM_CLOSE, 0, 0);
             pump_messages();
+            // Snapshot steady-state GDI/USER handles AFTER all 9 subwindow classes have registered once!
+            gdi_mid = GetGuiResources(proc_h, GR_GDIOBJECTS) as i32;
+            user_mid = GetGuiResources(proc_h, GR_USEROBJECTS) as i32;
 
             windows.push(inspect_window(hwnd, "Main_Home_Light", scale_pct));
 
@@ -1359,6 +1387,19 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
             detail: theme_detail,
         });
 
+        pump_messages();
+        let gdi_after = GetGuiResources(proc_h, GR_GDIOBJECTS) as i32;
+        let user_after = GetGuiResources(proc_h, GR_USEROBJECTS) as i32;
+        let gdi_delta = gdi_after - gdi_mid;
+        let user_delta = user_after - user_mid;
+        interactions.push(AuditInteraction {
+            name: "gdi_user_handle_leak_check".to_string(),
+            passed: gdi_delta <= 0 && user_delta <= 0,
+            detail: format!(
+                "gdi: start={gdi_before}, after_dark={gdi_mid}, after_light={gdi_after} (steady_delta={gdi_delta}); user: start={user_before}, after_dark={user_mid}, after_light={user_after} (steady_delta={user_delta})"
+            ),
+        });
+
         DestroyWindow(hwnd);
         pump_messages();
 
@@ -1378,7 +1419,7 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
             + interaction_failures;
 
         let report = AuditReport {
-            schema_version: 2,
+            schema_version: 3,
             scale_pct,
             summary: AuditSummary {
                 windows: windows.len(),
@@ -1389,6 +1430,8 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path) -> i32 {
                 text_overflows,
                 low_contrast,
                 unlabeled_buttons,
+                gdi_objects_delta: gdi_delta,
+                user_objects_delta: user_delta,
                 interactions_total: interactions.len(),
                 interaction_failures,
                 total_issues,
@@ -1483,6 +1526,7 @@ mod tests {
                 name: "TURN ON".to_string(),
                 enabled: true,
                 rect: [26, 218, 204, 252],
+                nrect: [0.029, 0.326, 0.227, 0.377],
                 value: None,
                 items: None,
                 selected_index: None,

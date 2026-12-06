@@ -182,7 +182,7 @@ unsafe fn create_bulb_hicon_sized(lit: bool, size_raw: i32) -> Option<HICON> {
     }
 }
 
-unsafe fn ensure_tray_icons() -> (HICON, HICON) {
+pub(super) unsafe fn ensure_tray_icons() -> (HICON, HICON) {
     let sm = GetSystemMetrics(SM_CXSMICON).clamp(16, 48);
     let mut on = G_TRAY_ICON_ON.load(Ordering::Acquire) as HICON;
     if on.is_null() {
@@ -322,6 +322,11 @@ fn build_tray_tooltip() -> (bool, String) {
         } else {
             format!("SmartBulb-LAN — {state_txt}")
         };
+        let tip = if let Some((_tier, ai_lbl)) = ai_consent::banner_status() {
+            format!("{tip} | {ai_lbl}")
+        } else {
+            tip
+        };
         (icon_lit, tip)
     })
 }
@@ -333,7 +338,7 @@ fn last_tray_state() -> &'static Mutex<Option<(bool, String)>> {
 }
 
 pub(super) unsafe fn tray_install(hwnd: HWND) {
-    if G_AUDIT_MODE.load(Ordering::Relaxed) || hwnd.is_null() {
+    if G_AUDIT_MODE.load(Ordering::Relaxed) || G_DEMO_MODE.load(Ordering::Relaxed) || hwnd.is_null() {
         return;
     }
     if G_TASKBAR_CREATED_MSG.load(Ordering::Relaxed) == 0 {

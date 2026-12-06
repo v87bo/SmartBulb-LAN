@@ -19,12 +19,20 @@ unsafe fn exit_main_window(hwnd: HWND) {
 
 pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let p = G_SCALE_PCT.load(Ordering::Acquire);
             let s = |v: i32| sc(v, p);
 
             let cfg = if G_AUDIT_MODE.load(Ordering::Relaxed) {
                 audit_demo_config()
+            } else if G_DEMO_MODE.load(Ordering::Relaxed) {
+                crate::sim_bulb::start_global_demo_lab().unwrap_or_else(|_| audit_demo_config())
             } else {
                 load_config()
             };
@@ -52,6 +60,10 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 bh
             };
 
+            let h_btn_ai_revoke = mk_btn(636, 21, 70, 34, ID_BTN_AI_REVOKE, false);
+            if !ai_consent::is_active() {
+                ShowWindow(h_btn_ai_revoke, SW_HIDE);
+            }
             let h_btn_theme = mk_btn(712, 21, 78, 34, ID_BTN_THEME, false);
             let h_btn_help = mk_btn(796, 21, 76, 34, ID_BTN_HELP, false);
 
@@ -478,7 +490,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             0
         }
         WM_APP_EXTERNAL_SYNC => {
-            if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+            if !G_AUDIT_MODE.load(Ordering::Relaxed) && !G_DEMO_MODE.load(Ordering::Relaxed) {
                 let refresh_bulb = wparam != 0;
                 let fresh = load_config();
                 let sync_ui = UI.with(|cell| {
@@ -1464,6 +1476,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                     ID_TRAY_EXIT => {
                         exit_main_window(hwnd);
                     }
+                    ID_BTN_AI_REVOKE => {
+                        ai_consent::revoke_session_now(hwnd);
+                    }
                     ID_BTN_EXPORT_CFG => handle_export_config(hwnd),
                     ID_BTN_IMPORT_CFG => handle_import_config(hwnd),
                     ID_BTN_SCAN_LAN => {
@@ -1691,7 +1706,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             // Clicking [X] minimizes/hides cleanly to the System Tray; permanent exit is
             // triggered via Tray right-click -> "Exit SmartBulb-LAN" (ID_TRAY_EXIT) or OS shutdown.
             // Fall back to DestroyWindow in audit mode or if Explorer's tray icon could not be installed.
-            let audit = G_AUDIT_MODE.load(Ordering::Relaxed);
+            let audit = G_AUDIT_MODE.load(Ordering::Relaxed) || G_DEMO_MODE.load(Ordering::Relaxed);
             let hid_to_tray = !audit && tray_hide_window(hwnd, true);
             if should_destroy_on_wm_close(audit, hid_to_tray) {
                 DestroyWindow(hwnd);
@@ -1706,6 +1721,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
         }
         WM_DESTROY => {
             G_MAIN_HWND.store(0, Ordering::Release);
+            ai_consent::revoke_session_now(ptr::null_mut());
+            crate::sim_bulb::stop_global_demo_lab();
             stop_agent_bridge();
             stop_live_sync_monitor();
             crate::energy::energy_flush_to_disk();

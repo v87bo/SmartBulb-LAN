@@ -150,6 +150,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
     match id {
         ID_BTN_HELP => (nav.0, "? Guide", nav.1, col_card(), nav.2),
         ID_BTN_THEME => (col_btn_theme_bg(), "Light UI", Some(col_btn_theme_fg()), col_card(), Some(col_btn_theme_border())),
+        ID_BTN_AI_REVOKE => (rgb(185, 28, 28), "Revoke", Some(rgb(255, 255, 255)), col_card(), Some(rgb(248, 113, 113))),
         ID_BTN_BACK_HOME => (neutral.0, "<- Bulbs", neutral.1, col_card(), neutral.2),
         ID_HOME_BTN_CLOUD => (rgb(5, 150, 105), "Cloud / QR Setup", None, col_card(), None),
         ID_BTN_SCAN_LAN | ID_HOME_BTN_SCAN_LAN => (rgb(15, 118, 110), "Scan LAN", None, col_card(), None),
@@ -1342,17 +1343,26 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         // =================================================================
         G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
         draw_round_box(mem_dc, RECT { left: s(16), top: s(12), right: cw - s(16), bottom: s(66) }, col_card(), col_border(), rad);
-        let header_title = format!(
-            "SmartBulb-LAN v{}  (Local Wi-Fi, Cloud & BLE)",
-            env!("CARGO_PKG_VERSION")
-        );
+        let ai_active = ai_consent::banner_status();
+        let header_title = if G_DEMO_MODE.load(Ordering::Relaxed) {
+            format!(
+                "SmartBulb-LAN v{} [DEMO] — Virtual Bulbs",
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            format!(
+                "SmartBulb-LAN v{}  (Local Wi-Fi, Cloud & BLE)",
+                env!("CARGO_PKG_VERSION")
+            )
+        };
+        let header_text_right = if ai_active.is_some() { s(484) } else { s(550) };
         draw_text(
             mem_dc,
             &header_title,
-            RECT { left: s(28), top: s(14), right: s(550), bottom: s(42) },
+            RECT { left: s(28), top: s(14), right: header_text_right, bottom: s(42) },
             col_text(),
             f_title,
-            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 
         let sub = if d.busy {
@@ -1453,7 +1463,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         draw_text(
             mem_dc,
             &sub,
-            RECT { left: s(28), top: s(42), right: s(550), bottom: s(63) },
+            RECT { left: s(28), top: s(42), right: header_text_right, bottom: s(63) },
             if d.busy || (d.via_raw == "ble" && d.ble_probe_busy) { col_amber() } else { col_muted() },
             f_ui,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
@@ -1530,11 +1540,37 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 }
             }
         };
-        let badge_r = RECT { left: s(556), top: s(21), right: s(706), bottom: s(55) };
-        draw_round_box(mem_dc, badge_r, b_bg, b_bd, rad);
-        G_AUDIT_DRAW_BG.store(b_bg, Ordering::Relaxed);
-        draw_text(mem_dc, &b_txt, badge_r, b_fg, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
+        if let Some((ai_tier, ai_label)) = ai_active {
+            let (pill_bg, pill_border, pill_fg) = if ai_tier.is_high_risk() {
+                if is_light_theme() {
+                    (rgb(254, 226, 226), rgb(220, 38, 38), rgb(153, 27, 27))
+                } else {
+                    (rgb(69, 10, 10), rgb(248, 113, 113), rgb(254, 226, 226))
+                }
+            } else if is_light_theme() {
+                (rgb(224, 242, 254), rgb(2, 132, 199), rgb(7, 89, 133))
+            } else {
+                (rgb(12, 74, 110), rgb(56, 189, 248), rgb(224, 242, 254))
+            };
+            let pill_r = RECT { left: s(492), top: s(21), right: s(630), bottom: s(55) };
+            draw_round_box(mem_dc, pill_r, pill_bg, pill_border, rad);
+            G_AUDIT_DRAW_BG.store(pill_bg, Ordering::Relaxed);
+            draw_text(
+                mem_dc,
+                &ai_label,
+                RECT { left: pill_r.left + s(6), top: pill_r.top, right: pill_r.right - s(6), bottom: pill_r.bottom },
+                pill_fg,
+                f_bold,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+            G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
+        } else {
+            let badge_r = RECT { left: s(556), top: s(21), right: s(706), bottom: s(55) };
+            draw_round_box(mem_dc, badge_r, b_bg, b_bd, rad);
+            G_AUDIT_DRAW_BG.store(b_bg, Ordering::Relaxed);
+            draw_text(mem_dc, &b_txt, badge_r, b_fg, f_bold, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
+        }
 
         // =================================================================
         // VIEW-SPECIFIC BODY (y: 74..552)

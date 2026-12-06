@@ -409,7 +409,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_text(
         mem_dc,
         "1. SMART LIFE TAP-TO-RUN SCENES (CLOUD QR — WHOLE-HOME ROUTINES)",
-        RECT { left: s(28), top: s(50), right: cw - s(28), bottom: s(66) },
+        RECT { left: s(28), top: s(49), right: cw - s(28), bottom: s(68) },
         col_blue(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -436,7 +436,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_text(
         mem_dc,
         "2. CLOUD-LOCK (LAN-ONLY PRIVACY) & CLOUD RENAME (TUYA DEVELOPER)",
-        RECT { left: s(28), top: s(134), right: cw - s(28), bottom: s(150) },
+        RECT { left: s(28), top: s(133), right: cw - s(28), bottom: s(152) },
         col_blue(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -463,7 +463,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_text(
         mem_dc,
         "3. OFFLINE STATE QUEUE (THING SHADOW DESIRED — APPLIES ON POWER RETURN)",
-        RECT { left: s(28), top: s(236), right: cw - s(28), bottom: s(252) },
+        RECT { left: s(28), top: s(235), right: cw - s(28), bottom: s(254) },
         col_blue(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -498,7 +498,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_text(
         mem_dc,
         "4. CLOUD PULSE / OMNIPULSE v2 (LIVE SYNC, CRDT & LATENCY PROBE)",
-        RECT { left: s(28), top: s(332), right: cw - s(28), bottom: s(348) },
+        RECT { left: s(28), top: s(331), right: cw - s(28), bottom: s(350) },
         col_blue(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -533,7 +533,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_text(
         mem_dc,
         "5. FORENSIC INSIGHTS & LIVE DIAGNOSTIC OUTPUT",
-        RECT { left: s(28), top: s(398), right: cw - s(28), bottom: s(414) },
+        RECT { left: s(28), top: s(397), right: cw - s(28), bottom: s(416) },
         col_green(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
@@ -569,6 +569,12 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let p = G_SCALE_PCT.load(Ordering::Acquire);
             let s = |v: i32| sc(v, p);
@@ -1360,32 +1366,17 @@ pub(super) unsafe fn open_cloud_tools_window(owner: HWND) {
         }
     }
 
-    let p = G_SCALE_PCT.load(Ordering::Acquire);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
-    let mut rc = RECT {
-        left: 0,
-        top: 0,
-        right: sc(CT_BASE_W, p),
-        bottom: sc(CT_BASE_H, p),
-    };
-    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-    let win_w = rc.right - rc.left;
-    let win_h = rc.bottom - rc.top;
-
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let x = wa.left + ((wa.right - wa.left) - win_w) / 2;
-    let y = wa.top + ((wa.bottom - wa.top) - win_h) / 2;
-
-    let title = to_wide("Cloud Tools — Scenes, Privacy Lock, OmniPulse v2 & Insights");
     let real_owner = resolve_main_owner(owner);
+    let (x, y, win_w, win_h) = subwindow_centered_rect(real_owner, CT_BASE_W, CT_BASE_H, style);
+    let title = to_wide("Cloud Tools — Scenes, Privacy Lock, OmniPulse v2 & Insights");
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),
         title.as_ptr(),
         style,
-        x.max(wa.left),
-        y.max(wa.top),
+        x,
+        y,
         win_w,
         win_h,
         real_owner,
