@@ -56,6 +56,15 @@ impl EnergyPeriod {
         }
     }
 
+    pub fn title_en(&self) -> &'static str {
+        match self {
+            Self::Daily => "Daily (24h — Today)",
+            Self::Weekly => "Weekly (Last 7 days)",
+            Self::Monthly => "Monthly (Last 30 days)",
+            Self::Yearly => "Yearly (Last 12 months)",
+        }
+    }
+
     pub fn title_pt(&self) -> &'static str {
         match self {
             Self::Daily => "Diário (24h — Hoje)",
@@ -72,6 +81,24 @@ impl EnergyPeriod {
             Self::Monthly => "monthly",
             Self::Yearly => "yearly",
         }
+    }
+}
+
+/// Formats a currency cost cleanly using the user's configured currency symbol (`$`, `R$`, `€`, `£`, etc.).
+pub fn format_energy_cost(val: f64, currency: &str, small_precision: bool) -> String {
+    let safe = if val.is_finite() && val >= 0.0 { val } else { 0.0 };
+    let sym = crate::config::normalize_energy_currency(currency);
+    let num = if small_precision && safe > 0.0 && safe < 0.01 {
+        format!("{safe:.4}")
+    } else {
+        format!("{safe:.2}")
+    };
+    if sym == "R$" {
+        format!("R$ {}", num.replace('.', ","))
+    } else if sym.len() > 1 && sym.chars().all(|c| c.is_ascii_alphabetic()) {
+        format!("{sym} {num}")
+    } else {
+        format!("{sym}{num}")
     }
 }
 
@@ -257,7 +284,7 @@ pub fn estimate_bulb_power_watts(
         return PowerReading {
             watts: (hw * 100.0).round() / 100.0,
             is_hardware_sensor: true,
-            source_label: "Sensor Real (DP)".to_string(),
+            source_label: "Hardware Sensor (DP)".to_string(),
             mode_label: if power { work_mode.to_string() } else { "standby".to_string() },
         };
     }
@@ -266,7 +293,7 @@ pub fn estimate_bulb_power_watts(
         return PowerReading {
             watts: 0.0,
             is_hardware_sensor: false,
-            source_label: format!("Offline / Sem Energia ({rated:.1}W)"),
+            source_label: format!("Offline / No Power ({rated:.1}W)"),
             mode_label: "offline".to_string(),
         };
     }
@@ -275,7 +302,7 @@ pub fn estimate_bulb_power_watts(
         return PowerReading {
             watts: (standby * 100.0).round() / 100.0,
             is_hardware_sensor: false,
-            source_label: format!("Standby Wi-Fi ({rated:.1}W)"),
+            source_label: format!("Wi-Fi Standby ({rated:.1}W)"),
             mode_label: "standby".to_string(),
         };
     }
@@ -316,7 +343,7 @@ pub fn estimate_bulb_power_watts(
     PowerReading {
         watts: (clamped * 100.0).round() / 100.0,
         is_hardware_sensor: false,
-        source_label: format!("Estimativa Calibrada ({rated:.1}W)"),
+        source_label: format!("Calibrated ({rated:.1}W)"),
         mode_label: if mode_low.is_empty() { "white".to_string() } else { mode_low },
     }
 }
@@ -408,27 +435,34 @@ impl EnergyLedger {
     }
 
     /// Merges cloud-estimated buckets into this ledger using `max(local, cloud)` per bucket
-    /// so previously logged local intervals are never double-counted. Returns count of updated buckets.
+    /// so previously logged local intervals are never double-counted, and recomputes touched
+    /// daily totals from merged hourly buckets so disjoint local + cloud hours combine accurately.
     pub fn merge_cloud_history_max(&mut self, bulb_key: &str, cloud_hist: &BulbEnergyHistory) -> usize {
         if bulb_key.trim().is_empty() {
             return 0;
         }
         let hist = self.bulbs.entry(bulb_key.to_string()).or_default();
         let mut updated = 0usize;
+        let mut touched_days = std::collections::BTreeSet::<String>::new();
         for (k, &v) in &cloud_hist.hourly_wh {
             let entry = hist.hourly_wh.entry(k.clone()).or_insert(0.0);
             if v > *entry + 0.0001 {
                 *entry = v;
                 updated += 1;
+                if let Some((dkey, _)) = k.split_once('T') {
+                    touched_days.insert(dkey.to_string());
+                }
             }
         }
         for (k, &v) in &cloud_hist.hourly_on_secs {
             let entry = hist.hourly_on_secs.entry(k.clone()).or_insert(0.0);
             if v > *entry + 0.1 {
                 *entry = v;
+                if let Some((dkey, _)) = k.split_once('T') {
+                    touched_days.insert(dkey.to_string());
+                }
             }
         }
-        // Recompute daily totals cleanly when cloud hourly buckets increased a day
         for (k, &v) in &cloud_hist.daily_wh {
             let entry = hist.daily_wh.entry(k.clone()).or_insert(0.0);
             if v > *entry + 0.0001 {
@@ -439,6 +473,30 @@ impl EnergyLedger {
             let entry = hist.daily_on_secs.entry(k.clone()).or_insert(0.0);
             if v > *entry + 0.1 {
                 *entry = v;
+            }
+        }
+        // Recompute daily totals cleanly from merged hourly buckets on every day enriched by cloud data
+        for dkey in touched_days {
+            let prefix = format!("{dkey}T");
+            let sum_wh: f64 = hist
+                .hourly_wh
+                .iter()
+                .filter(|(hk, _)| hk.starts_with(&prefix))
+                .map(|(_, &w)| w)
+                .sum();
+            let e_wh = hist.daily_wh.entry(dkey.clone()).or_insert(0.0);
+            if sum_wh > *e_wh + 0.0001 {
+                *e_wh = sum_wh;
+            }
+            let sum_secs: f64 = hist
+                .hourly_on_secs
+                .iter()
+                .filter(|(hk, _)| hk.starts_with(&prefix))
+                .map(|(_, &s)| s)
+                .sum();
+            let e_secs = hist.daily_on_secs.entry(dkey).or_insert(0.0);
+            if sum_secs > *e_secs + 0.1 {
+                *e_secs = sum_secs;
             }
         }
         updated
@@ -495,7 +553,7 @@ impl EnergyLedger {
                 }
             }
             EnergyPeriod::Weekly => {
-                const WD_PT: [&str; 7] = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+                const WD_EN: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
                 for offset in (0..7i64).rev() {
                     let (y, m, d, wd) = civil_from_days(today_days - offset);
                     let key = format!("{y:04}-{m:02}-{d:02}");
@@ -503,7 +561,7 @@ impl EnergyLedger {
                     let kwh = wh / 1000.0;
                     bars.push(EnergyBar {
                         key,
-                        label: format!("{} {d:02}/{m:02}", WD_PT[(wd % 7) as usize]),
+                        label: format!("{} {m:02}/{d:02}", WD_EN[(wd % 7) as usize]),
                         wh,
                         kwh,
                         cost_brl: kwh * tariff,
@@ -520,7 +578,7 @@ impl EnergyLedger {
                     let kwh = wh / 1000.0;
                     bars.push(EnergyBar {
                         key,
-                        label: format!("{d:02}/{m:02}"),
+                        label: format!("{m:02}/{d:02}"),
                         wh,
                         kwh,
                         cost_brl: kwh * tariff,
@@ -530,8 +588,8 @@ impl EnergyLedger {
                 }
             }
             EnergyPeriod::Yearly => {
-                const MON_PT: [&str; 12] = [
-                    "Jan", "Fev", "Mar", "Abr", "Mai", "Jun", "Jul", "Ago", "Set", "Out", "Nov", "Dez",
+                const MON_EN: [&str; 12] = [
+                    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
                 ];
                 let total_months = now_local.year * 12 + (now_local.month as i32 - 1);
                 for back in (0..12i32).rev() {
@@ -544,7 +602,7 @@ impl EnergyLedger {
                     let kwh = wh / 1000.0;
                     bars.push(EnergyBar {
                         key: format!("{y:04}-{m:02}"),
-                        label: format!("{}/{:02}", MON_PT[m0 as usize], y.rem_euclid(100)),
+                        label: format!("{}/{:02}", MON_EN[m0 as usize], y.rem_euclid(100)),
                         wh,
                         kwh,
                         cost_brl: kwh * tariff,
@@ -589,7 +647,7 @@ impl EnergyLedger {
 
         EnergySeries {
             period,
-            period_title: period.title_pt().to_string(),
+            period_title: period.title_en().to_string(),
             tariff_brl_per_kwh: tariff,
             bars,
             total_wh,
@@ -998,14 +1056,26 @@ mod tests {
     fn test_merge_cloud_history_max_never_double_counts() {
         let mut ledger = EnergyLedger::default();
         let mut cloud = BulbEnergyHistory::default();
-        ledger.bulbs.entry("id:b1".to_string()).or_default().hourly_wh.insert("2026-11-29T10".to_string(), 8.0);
+        {
+            let h = ledger.bulbs.entry("id:b1".to_string()).or_default();
+            h.hourly_wh.insert("2026-11-29T10".to_string(), 8.0);
+            h.hourly_on_secs.insert("2026-11-29T10".to_string(), 3200.0);
+            h.daily_wh.insert("2026-11-29".to_string(), 8.0);
+            h.daily_on_secs.insert("2026-11-29".to_string(), 3200.0);
+        }
         cloud.hourly_wh.insert("2026-11-29T10".to_string(), 6.0); // smaller -> keep local 8.0
         cloud.hourly_wh.insert("2026-11-29T11".to_string(), 9.5); // missing -> add 9.5
+        cloud.hourly_on_secs.insert("2026-11-29T11".to_string(), 3600.0);
+        cloud.daily_wh.insert("2026-11-29".to_string(), 15.5); // cloud daily alone < merged 8.0 + 9.5 = 17.5!
+        cloud.daily_on_secs.insert("2026-11-29".to_string(), 3600.0);
 
         let upd = ledger.merge_cloud_history_max("id:b1", &cloud);
         assert_eq!(upd, 1);
         assert_eq!(ledger.bulbs["id:b1"].hourly_wh["2026-11-29T10"], 8.0);
         assert_eq!(ledger.bulbs["id:b1"].hourly_wh["2026-11-29T11"], 9.5);
+        // Recomputed daily total MUST equal 8.0 + 9.5 = 17.5 Wh and 3200 + 3600 = 6800s (never undercounted!)
+        assert!((ledger.bulbs["id:b1"].daily_wh["2026-11-29"] - 17.5).abs() < 0.001);
+        assert!((ledger.bulbs["id:b1"].daily_on_secs["2026-11-29"] - 6800.0).abs() < 0.5);
     }
 
     #[test]

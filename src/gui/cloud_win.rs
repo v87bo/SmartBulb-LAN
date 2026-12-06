@@ -385,6 +385,12 @@ unsafe extern "system" fn cloud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                     if sync_hw != 0 && SendMessageW(sync_hw as HWND, CB_GETCURSEL, 0, 0) == 3 {
                         SendMessageW(sync_hw as HWND, CB_SETCURSEL, 1, 0);
                     }
+                    let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+                    if !main_hw.is_null() && IsWindow(main_hw) != 0 {
+                        apply_view_visibility(main_hw);
+                        tray_sync_from_state(main_hw);
+                        sync_live_sync_snapshot(main_hw);
+                    }
                 }
             } else if code == BN_CLICKED && id == ID_CLOUD_BTN_REDETECT_LOCAL {
                 let cfg = read_form_config();
@@ -572,7 +578,7 @@ unsafe extern "system" fn cloud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                                 out.set_power = Some(false);
                                 out.set_localkey = Some(String::new());
                                 out.logs.push(msg);
-                                out.logs.push("The old Local Key is now invalidated. Use [Pair Bulb / BLE] whenever you want to pair again.".to_string());
+                                out.logs.push("The old Local Key is now invalidated. Use [Pair / BLE] whenever you want to pair again.".to_string());
                             }
                             Err(e) => out.logs.push(format!("Tuya Developer Unbind ERROR: {e}")),
                         }
@@ -977,7 +983,7 @@ pub(super) unsafe fn open_cloud_window(owner: HWND) {
         }
     }
     let p = G_SCALE_PCT.load(Ordering::Acquire);
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: sc(524, p), bottom: sc(446, p) };
     let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
     let w = rc.right - rc.left;

@@ -15,7 +15,7 @@ const CT_BASE_H: i32 = 628;
 
 static G_CT_BULB: AtomicUsize = AtomicUsize::new(0);
 static G_CT_SCENE: AtomicUsize = AtomicUsize::new(0);
-static G_CT_RENAME: AtomicUsize = AtomicUsize::new(0);
+pub(super) static G_CT_RENAME: AtomicUsize = AtomicUsize::new(0);
 static G_CT_DESIRED_ACT: AtomicUsize = AtomicUsize::new(0);
 static G_CT_DESIRED_TTL: AtomicUsize = AtomicUsize::new(0);
 static G_CT_HOURS: AtomicUsize = AtomicUsize::new(0);
@@ -778,6 +778,7 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
                     }
                     if need_main_repaint {
                         sync_cloud_tools_bulbs();
+                        sync_energy_window_targets();
                         let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
                         if !main_hw.is_null() && IsWindow(main_hw) != 0 {
                             apply_view_visibility(main_hw);

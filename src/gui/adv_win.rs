@@ -199,7 +199,7 @@ unsafe extern "system" fn adv_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                         spawn_worker("Generate Phone-Free AP Pairing Token (developer.tuya.com)", move || {
                             let mut out = WorkOutcome::log_only(Vec::new());
                             if !cfg.has_cloud_credentials() {
-                                out.logs.push("Configure your Access ID & Access Secret in [Cloud Setup (BYOK)] first.".to_string());
+                                out.logs.push("Configure your Access ID & Access Secret in [Cloud / QR Setup] first.".to_string());
                                 return out;
                             }
                             match tuya_cloud::create_pairing_token_auto(
@@ -238,7 +238,7 @@ unsafe extern "system" fn adv_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                             }
                             let has_cloud = cfg.has_cloud_credentials();
                             if !has_cloud && cfg.wifi_token.trim().is_empty() {
-                                out.logs.push("ERROR: Configure Access ID & Access Secret in [Cloud Setup (BYOK)] first (so SmartBulb-LAN can bind the bulb directly to your developer.tuya.com account without an Android app)!".to_string());
+                                out.logs.push("ERROR: Configure Access ID & Access Secret in [Cloud / QR Setup] first (so SmartBulb-LAN can bind the bulb directly to your developer.tuya.com account without an Android app)!".to_string());
                                 return out;
                             }
 
@@ -694,7 +694,7 @@ pub(super) unsafe fn open_adv_window(owner: HWND) {
         }
     }
     let p = G_SCALE_PCT.load(Ordering::Acquire);
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: sc(560, p), bottom: sc(414, p) };
     let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
     let w = rc.right - rc.left;

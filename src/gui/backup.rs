@@ -55,8 +55,8 @@ pub(super) unsafe fn handle_export_config(hwnd: HWND) {
     let cfg = read_form_config();
     let msg = to_wide(
         "Include sensitive account & Wi-Fi secrets (Access Secret, Wi-Fi Password, QR tokens) in plaintext for full migration to another PC?\r\n\r\n\
-         • Click NO (Recommended): Portable backup WITHOUT passwords/tokens (preserves IP, Device ID, Local Key, BLE MAC, DeviceProfile, 16 Custom Colors, Via & Sync).\r\n\
-         • Click YES: Full portable backup WITH plaintext secrets (keep this file private!).\r\n\
+         • Click NO (Recommended): Private migration backup WITHOUT cloud/Wi-Fi passwords/tokens (still preserves IP, Device ID, 16-char Local Key, BLE MAC, DeviceProfile & colors — keep private, NEVER paste in public GitHub issues!).\r\n\
+         • Click YES: Full portable backup WITH all plaintext secrets (keep strictly private!).\r\n\
          • Click CANCEL: Cancel export.",
     );
     let cap = to_wide("Export Configuration — SmartBulb-LAN");
@@ -219,10 +219,16 @@ pub(super) unsafe fn handle_import_config(hwnd: HWND) {
         crate::energy::set_energy_monitoring_enabled(imported.energy_monitoring);
         set_theme_from_str(&imported.theme);
         refresh_all_windows_theme();
+        clear_energy_info_cache();
         let eng_hw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
         if !eng_hw.is_null() && IsWindow(eng_hw) != 0 {
             sync_energy_window_targets();
             eng_sync_monitor_controls(eng_hw);
+        }
+        sync_cloud_tools_bulbs();
+        let r_hw = G_ROUTES_HWND.load(Ordering::Acquire) as HWND;
+        if !r_hw.is_null() && IsWindow(r_hw) != 0 {
+            SendMessageW(r_hw, WM_CLOSE, 0, 0);
         }
         sync_log_control(hl, &txt);
         apply_view_visibility(hwnd);

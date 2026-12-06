@@ -434,6 +434,12 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                     if sync_hw != 0 && SendMessageW(sync_hw as HWND, CB_GETCURSEL, 0, 0) == 2 {
                         SendMessageW(sync_hw as HWND, CB_SETCURSEL, 1, 0);
                     }
+                    let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+                    if !main_hw.is_null() && IsWindow(main_hw) != 0 {
+                        apply_view_visibility(main_hw);
+                        tray_sync_from_state(main_hw);
+                        sync_live_sync_snapshot(main_hw);
+                    }
                 }
                 if let Some(mut sess) = saved_sess {
                     post_qr_ui_update(
@@ -758,7 +764,7 @@ pub(super) unsafe fn open_qr_window(owner: HWND) {
         }
     }
     let p = G_SCALE_PCT.load(Ordering::Acquire);
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: sc(520, p), bottom: sc(540, p) };
     let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
     let w = rc.right - rc.left;

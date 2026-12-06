@@ -207,7 +207,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             let h_btn_toggle_log = mk_btn(16, 559, 82, 22, ID_BTN_TOGGLE_LOG, false);
             let h_btn_live_sync = mk_btn(104, 559, 104, 22, ID_BTN_LIVE_SYNC, false);
             let h_btn_energy_info = mk_btn(214, 559, 108, 22, ID_BTN_ENERGY_INFO, false);
-            let _h_btn_cloud_tools = mk_btn(328, 559, 96, 22, ID_BTN_CLOUD_TOOLS, false);
+            let h_btn_cloud_tools = mk_btn(328, 559, 96, 22, ID_BTN_CLOUD_TOOLS, false);
             // Global app/backup footer buttons live exclusively on Tela 1
             let h_btn_about = mk_btn(558, 559, 112, 22, ID_BTN_ABOUT, false);
             let h_btn_export = mk_btn(676, 559, 100, 22, ID_BTN_EXPORT_CFG, false);
@@ -291,7 +291,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             if !h_tip.is_null() {
                 add_tooltip(h_tip, hwnd, h_btn_theme, "Switch instantly between Dark UI and Light UI across all windows (auto-saved).");
                 add_tooltip(h_tip, hwnd, h_btn_help, "Open Quick Guide (LAN, Cloud QR, Tuya Dev, BLE, Multi-Bulb Dashboard, System Tray, shortcuts & DPs).");
-                add_tooltip(h_tip, hwnd, h_btn_energy_info, "Open Energy Monitor (Daily/Weekly/Monthly/Yearly charts + R$ cost — can be paused/disabled inside) & Bulb Technical Info.");
+                add_tooltip(h_tip, hwnd, h_btn_energy_info, "Open Energy Monitor (Daily/Weekly/Monthly/Yearly charts + configurable currency cost — can be paused inside) & Bulb Technical Info.");
+                add_tooltip(h_tip, hwnd, h_btn_cloud_tools, "Open Cloud Tools (Smart Life Tap-to-Run Scenes, Cloud-Lock LAN-only privacy freeze, bidirectional Cloud Rename, Offline State Queue & Forensic Insights).");
                 add_tooltip(h_tip, hwnd, h_home_refresh, "Read live ON/OFF state, brightness & color of ALL configured bulbs in parallel.");
                 add_tooltip(h_tip, hwnd, h_home_scan, "Discover bulbs on local Wi-Fi (Cloud/BLE MAC Layer-2 ARP + UDP 6666/6667/7000 + parallel TCP 6668 port probe).");
                 add_tooltip(h_tip, hwnd, h_ip, "Local LAN IP (optional :port, default 6668). Auto-discovered via [Scan LAN], [Cloud / QR Setup], or [Sync Specs]!");
@@ -612,6 +613,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         apply_profile_control_enables(&prof, &br_c, &tp_c, &col_c, &scn_c, &tmr_c);
                     }
                     sync_log_control(hl, &txt);
+                    clear_energy_info_cache();
+                    sync_energy_window_targets();
+                    sync_cloud_tools_bulbs();
                     apply_view_visibility(hwnd);
                     tray_sync_from_state(hwnd);
                     sync_live_sync_snapshot(hwnd);
@@ -1269,6 +1273,13 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                                 &cfg, &bulb, h_ip, h_id, h_lk, h_pr, h_br, h_tp, h_sbr, h_stp, h_scn, h_tmr,
                             );
                             sync_log_control(hl, &txt);
+                            clear_energy_info_cache();
+                            sync_energy_window_targets();
+                            sync_cloud_tools_bulbs();
+                            let r_hw = G_ROUTES_HWND.load(Ordering::Acquire) as HWND;
+                            if !r_hw.is_null() && IsWindow(r_hw) != 0 {
+                                SendMessageW(r_hw, WM_CLOSE, 0, 0);
+                            }
                             apply_view_visibility(hwnd);
                             tray_sync_from_state(hwnd);
                             sync_live_sync_snapshot(hwnd);
@@ -1421,6 +1432,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                             );
                             apply_profile_control_enables(&cfg.profile, &br_c, &tp_c, &col_c, &scn_c, &tmr_c);
                             sync_log_control(hl, &txt);
+                            sync_energy_window_targets();
+                            sync_cloud_tools_bulbs();
                             apply_view_visibility(hwnd);
                             tray_sync_from_state(hwnd);
                             sync_live_sync_snapshot(hwnd);

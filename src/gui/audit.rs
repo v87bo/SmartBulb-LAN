@@ -110,6 +110,7 @@ pub(super) fn is_sensitive_ctrl_id(id: u16) -> bool {
             | ID_QR_CLIENT_ID
             | ID_QR_SCHEMA
             | ID_QR_USERCODE
+            | ID_ENG_EDIT_INFO
     )
 }
 
@@ -1458,6 +1459,7 @@ mod tests {
         assert!(is_sensitive_ctrl_id(ID_QR_CLIENT_ID));
         assert!(is_sensitive_ctrl_id(ID_QR_SCHEMA));
         assert!(is_sensitive_ctrl_id(ID_QR_USERCODE));
+        assert!(is_sensitive_ctrl_id(ID_ENG_EDIT_INFO));
         assert!(!is_sensitive_ctrl_id(ID_EDIT_IP));
         assert!(!is_sensitive_ctrl_id(ID_EDIT_DEVID));
     }

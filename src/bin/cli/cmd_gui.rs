@@ -39,14 +39,14 @@ pub(crate) fn handle_gui_command(args: &[String], json_mode: bool) -> Result<(),
 Real-time Win32 GUI Agent Vision & Mouse Bridge (local Named Pipe, zero TCP ports):
   gui launch [--tray]                          Launch SmartBulbLAN.exe --agent-bridge and wait until ready
   gui ping                                     Check bridge status, open windows, and busy state
-  gui look [main|cloud|qr|ble|routes|flyout|help|about] [out.png]  Capture lossless PNG + live control coordinates (secrets redacted)
+  gui look [main|cloud|qr|ble|routes|tools|energy|flyout|help|about] [out.png]  Capture lossless PNG + live control coordinates (secrets redacted)
   gui click-xy <x> <y> [window] [--preview]    Click exact pixel (x, y) in window without hijacking physical mouse
   gui click <button_label_or_id> [window]      Click a visible button by label or numeric ID
   gui set-slider <bright|temp> <value> [--preview]   Move visual slider (use --preview to skip sending to bulb)
   gui select <via|sync|proto|scene|region|id> <idx_or_text> [window]  Select ComboBox item
   gui type <field_or_id> <text> [window] [--enter]   Type into Edit control (optionally press ENTER)
-  gui open <main|cloud|qr|ble|routes|flyout|help|about>  Open a window
-  gui close <main|cloud|qr|ble|routes|flyout|help|about> Close a window
+  gui open <main|cloud|qr|ble|routes|tools|energy|flyout|help|about>  Open a window
+  gui close <main|cloud|qr|ble|routes|tools|energy|flyout|help|about> Close a window
   gui show | hide                              Show main window or minimize to System Tray
   gui wait-idle [timeout_ms]                   Wait until GUI finishes communicating
   gui dialog [button_label]                    Inspect or click a button on an active modal dialog"
@@ -99,7 +99,7 @@ Real-time Win32 GUI Agent Vision & Mouse Bridge (local Named Pipe, zero TCP port
         "show" => json!({ "action": "show" }),
         "hide" => json!({ "action": "hide" }),
         "open" => {
-            let w = args.get(2).ok_or("Usage: gui open <main|cloud|qr|ble|routes|flyout|help|about>")?;
+            let w = args.get(2).ok_or("Usage: gui open <main|cloud|qr|ble|routes|tools|energy|flyout|help|about>")?;
             json!({ "action": "open", "window": w })
         }
         "close" => {

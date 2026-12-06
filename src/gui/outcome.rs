@@ -507,11 +507,11 @@ pub(super) unsafe fn apply_work_outcome_to_ui(hwnd: HWND, out: WorkOutcome, fini
         record_all_gui_bulbs_energy_sample();
         let eng_hw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
         if !eng_hw.is_null() && IsWindow(eng_hw) != 0 {
-            InvalidateRect(eng_hw, ptr::null(), 0);
+            sync_energy_window_targets();
         }
         let ct_hw = G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND;
         if !ct_hw.is_null() && IsWindow(ct_hw) != 0 {
-            InvalidateRect(ct_hw, ptr::null(), 0);
+            sync_cloud_tools_bulbs();
         }
     }
 }

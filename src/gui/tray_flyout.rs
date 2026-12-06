@@ -883,7 +883,7 @@ unsafe fn handle_flyout_command(fly_hwnd: HWND, id: u16) {
                     let s = g.as_ref()?;
                     if s.busy { return None; }
                     let name = s.cfg.bulbs.get(idx)?.name.clone();
-                    let want_on = !s.bulb_state_at(idx).power;
+                    let want_on = !s.row_visual_status_at(idx).effective_power;
                     Some((idx, name, want_on))
                 })
             });

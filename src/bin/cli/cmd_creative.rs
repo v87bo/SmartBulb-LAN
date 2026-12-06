@@ -525,33 +525,72 @@ pub(crate) fn handle_qr_scene_run(args: &[String], json_mode: bool) -> Result<()
     Ok(())
 }
 
-/// CLI parity for Energy Monitor: `energy [daily|weekly|monthly|yearly] [--all] [--json]`
+/// CLI parity for Energy Monitor: `energy [daily|weekly|monthly|yearly] [--sync-cloud] [--all] [--json]`
 pub(crate) fn handle_energy(
     cfg: &AppConfig,
     all_bulbs: bool,
     args: &[String],
     json_mode: bool,
 ) -> Result<(), String> {
-    let period = match args.get(1) {
-        Some(raw) => EnergyPeriod::parse_str(raw).ok_or_else(|| {
-            format!("Invalid period '{raw}'. Expected: daily | weekly | monthly | yearly.")
-        })?,
-        None => EnergyPeriod::Daily,
-    };
-    let (label, keys): (String, Vec<String>) = if all_bulbs {
-        let ks = cfg
-            .bulbs
-            .iter()
-            .enumerate()
-            .map(|(i, b)| energy::bulb_energy_key(b, i))
-            .collect();
-        (format!("All Bulbs ({})", cfg.bulbs.len()), ks)
+    let mut period = EnergyPeriod::Daily;
+    let mut sync_cloud = false;
+    for a in args.iter().skip(1) {
+        if a.eq_ignore_ascii_case("--sync-cloud") {
+            sync_cloud = true;
+        } else if let Some(p) = EnergyPeriod::parse_str(a) {
+            period = p;
+        } else {
+            return Err(format!(
+                "Invalid energy argument '{a}'. Expected: daily | weekly | monthly | yearly | --sync-cloud."
+            ));
+        }
+    }
+    let (label, target_indices): (String, Vec<usize>) = if all_bulbs {
+        (format!("All Bulbs ({})", cfg.bulbs.len()), (0..cfg.bulbs.len()).collect())
     } else {
         let idx = cfg.active_bulb_index;
         let b = cfg.bulbs.get(idx).ok_or("No active bulb configured.")?;
-        (b.name.clone(), vec![energy::bulb_energy_key(b, idx)])
+        (b.name.clone(), vec![idx])
     };
+    let keys: Vec<String> = target_indices
+        .iter()
+        .filter_map(|&i| cfg.bulbs.get(i).map(|b| energy::bulb_energy_key(b, i)))
+        .collect();
 
+    let mut cloud_synced_buckets = 0usize;
+    let mut cloud_synced_bulbs = 0usize;
+    if sync_cloud {
+        if !cfg.has_cloud_credentials() {
+            return Err("energy --sync-cloud requires Tuya Developer keys (`cloud-setup`).".to_string());
+        }
+        for &i in &target_indices {
+            let Some(b) = cfg.bulbs.get(i) else { continue };
+            if b.device_id.trim().is_empty() {
+                continue;
+            }
+            let tl = tuya_cloud_ext::query_cloud_power_timeline(
+                &cfg.cloud_region,
+                &cfg.cloud_access_id,
+                &cfg.cloud_access_secret,
+                &b.device_id,
+                &b.profile,
+                168,
+            )?;
+            let bk = energy::bulb_energy_key(b, i);
+            cloud_synced_buckets += energy::energy_merge_cloud_power_timeline(
+                &bk,
+                tl.window_start_ms,
+                tl.window_end_ms,
+                &tl.transitions,
+                tl.current_power,
+                b.rated_watts,
+                b.standby_watts,
+            );
+            cloud_synced_bulbs += 1;
+        }
+    }
+
+    let currency = normalize_energy_currency(&cfg.energy_currency);
     let series = energy::energy_query_series(&keys, period, cfg.energy_tariff_brl);
     if json_mode {
         println!(
@@ -559,7 +598,11 @@ pub(crate) fn handle_energy(
             serde_json::to_string_pretty(&json!({
                 "ok": true,
                 "target": label,
+                "currency": currency,
                 "monitoring_enabled": cfg.energy_monitoring,
+                "cloud_synced": sync_cloud,
+                "cloud_synced_bulbs": cloud_synced_bulbs,
+                "cloud_synced_buckets": cloud_synced_buckets,
                 "energy": series,
             }))
             .unwrap_or_default()
@@ -567,19 +610,22 @@ pub(crate) fn handle_energy(
         return Ok(());
     }
 
-    let fmt_brl = |v: f64| format!("R$ {:.2}", v.max(0.0)).replace('.', ",");
+    let fmt_c = |v: f64| energy::format_energy_cost(v, &currency, false);
     println!("=== Energy Monitor: '{}' — {} ===", label, series.period_title);
+    if sync_cloud {
+        println!("  Cloud 7d Sync    : {cloud_synced_bulbs} bulb(s), {cloud_synced_buckets} hourly bucket(s) enriched");
+    }
     println!(
-        "  Monitoramento    : {}",
-        if cfg.energy_monitoring { "Ativo" } else { "DESATIVADO (pausado)" }
+        "  Monitoring       : {}",
+        if cfg.energy_monitoring { "Active" } else { "PAUSED (disabled)" }
     );
-    println!("  Tarifa           : {}/kWh", fmt_brl(series.tariff_brl_per_kwh));
-    println!("  Total no período : {:.3} kWh ({:.1} Wh)", series.total_kwh, series.total_wh);
-    println!("  Custo no período : {}", fmt_brl(series.total_cost_brl));
+    println!("  Rate             : {}/kWh", fmt_c(series.tariff_brl_per_kwh));
+    println!("  Period Usage     : {:.3} kWh ({:.1} Wh)", series.total_kwh, series.total_wh);
+    println!("  Period Cost      : {}", fmt_c(series.total_cost_brl));
     println!(
-        "  Projeção mensal  : {:.3} kWh/mês ({}/mês)",
+        "  Monthly Estimate : {:.3} kWh/mo ({}/mo)",
         series.projected_monthly_kwh,
-        fmt_brl(series.projected_monthly_cost_brl)
+        fmt_c(series.projected_monthly_cost_brl)
     );
     let max_wh = series.peak_wh.max(0.001);
     for bar in &series.bars {
@@ -592,14 +638,14 @@ pub(crate) fn handle_energy(
                 bar.label,
                 bar_str,
                 bar.wh,
-                fmt_brl(bar.cost_brl)
+                fmt_c(bar.cost_brl)
             );
         }
     }
     Ok(())
 }
 
-/// CLI parity for Energy calibration: `energy-config [--tariff <R$/kWh>] [--watts <W>] [--standby <W>] [--json]`
+/// CLI parity for Energy calibration: `energy-config [--currency <$|R$|€|£>] [--tariff <rate/kWh>] [--watts <W>] [--standby <W>] [--monitor on|off] [--json]`
 pub(crate) fn handle_energy_config(
     bulb_selector: Option<&str>,
     args: &[String],
@@ -624,7 +670,16 @@ pub(crate) fn handle_energy_config(
                 .filter(|v| v.is_finite() && *v >= 0.0)
                 .ok_or_else(|| format!("Invalid {name} '{raw}'."))
         };
-        if let Some(raw) = a.strip_prefix("--tariff=") {
+        if let Some(raw) = a.strip_prefix("--currency=") {
+            cfg.energy_currency = normalize_energy_currency(raw);
+            changed = true;
+            i += 1;
+        } else if a == "--currency" {
+            let raw = args.get(i + 1).ok_or("Missing value for --currency (e.g. $, R$, €, £)")?;
+            cfg.energy_currency = normalize_energy_currency(raw);
+            changed = true;
+            i += 2;
+        } else if let Some(raw) = a.strip_prefix("--tariff=") {
             cfg.energy_tariff_brl = parse_val(raw, "tariff")?.clamp(0.0, 50.0);
             changed = true;
             i += 1;
@@ -686,13 +741,14 @@ pub(crate) fn handle_energy_config(
             i += 1;
         } else {
             return Err(format!(
-                "Unknown option '{a}'. Usage: energy-config [--tariff <R$/kWh>] [--watts <W>] [--standby <W>] [--monitor on|off]"
+                "Unknown option '{a}'. Usage: energy-config [--currency <$|R$|€|£>] [--tariff <rate/kWh>] [--watts <W>] [--standby <W>] [--monitor on|off]"
             ));
         }
     }
     if changed {
         save_config(&cfg)?;
     }
+    let currency = normalize_energy_currency(&cfg.energy_currency);
     let b = cfg.bulbs.get(idx).ok_or("No bulb configured.")?;
     if json_mode {
         println!(
@@ -701,6 +757,7 @@ pub(crate) fn handle_energy_config(
                 "ok": true,
                 "bulb": b.name,
                 "energy_monitoring": cfg.energy_monitoring,
+                "energy_currency": currency,
                 "energy_tariff_brl": cfg.energy_tariff_brl,
                 "rated_watts": b.rated_watts,
                 "standby_watts": b.standby_watts,
@@ -710,12 +767,13 @@ pub(crate) fn handle_energy_config(
     } else {
         println!("Energy calibration for '{}':", b.name);
         println!(
-            "  Monitoramento : {}",
-            if cfg.energy_monitoring { "ON (Ativo)" } else { "OFF (Desativado)" }
+            "  Monitoring    : {}",
+            if cfg.energy_monitoring { "ON (Active)" } else { "OFF (Paused)" }
         );
-        println!("  Tarifa global : R$ {:.2}/kWh", cfg.energy_tariff_brl);
-        println!("  Potência nom. : {:.1} W", b.rated_watts);
-        println!("  Standby Wi-Fi : {:.1} W", b.standby_watts);
+        println!("  Currency      : {currency}");
+        println!("  Global Rate   : {}/kWh", energy::format_energy_cost(cfg.energy_tariff_brl, &currency, false));
+        println!("  Rated Power   : {:.1} W", b.rated_watts);
+        println!("  Wi-Fi Standby : {:.1} W", b.standby_watts);
     }
     Ok(())
 }

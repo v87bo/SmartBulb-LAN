@@ -374,9 +374,12 @@ pub struct AppConfig {
     /// so bulbs absent from that account are accurately filtered out under that Via.
     #[serde(default)]
     pub cloud_sources_synced: Vec<String>,
-    /// Electricity tariff in BRL (`R$/kWh`) used by Energy Monitor cost calculations (default R$ 0.85/kWh).
-    #[serde(default = "default_energy_tariff_brl")]
+    /// Electricity tariff per kWh used by Energy Monitor cost calculations (default 0.85/kWh).
+    #[serde(default = "default_energy_tariff_brl", alias = "energy_tariff")]
     pub energy_tariff_brl: f64,
+    /// Display currency symbol for Energy Monitor & CLI cost output (`"$"`, `"R$"`, `"€"`, `"£"`, etc.).
+    #[serde(default = "default_energy_currency")]
+    pub energy_currency: String,
     /// Whether live energy consumption monitoring & disk ledger recording (`smartbulb_energy.json`) is enabled (auto-saved).
     #[serde(default = "default_energy_monitoring")]
     pub energy_monitoring: bool,
@@ -423,6 +426,32 @@ pub fn default_live_sync() -> bool {
 
 pub fn default_energy_monitoring() -> bool {
     true
+}
+
+pub fn default_energy_currency() -> String {
+    "$".to_string()
+}
+
+/// Normalizes a user-supplied currency symbol/code into a concise display token (`$`, `R$`, `€`, `£`, etc.).
+pub fn normalize_energy_currency(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return default_energy_currency();
+    }
+    match t.to_ascii_lowercase().as_str() {
+        "$" | "usd" | "us$" | "dollar" | "dollars" => "$".to_string(),
+        "r$" | "brl" | "real" | "reais" => "R$".to_string(),
+        "€" | "eur" | "euro" | "euros" => "€".to_string(),
+        "£" | "gbp" | "pound" | "pounds" => "£".to_string(),
+        _ => {
+            let clean: String = t.chars().filter(|c| !c.is_control()).take(5).collect();
+            if clean.is_empty() {
+                default_energy_currency()
+            } else {
+                clean
+            }
+        }
+    }
 }
 
 pub fn default_theme() -> String {
@@ -602,6 +631,7 @@ impl Default for AppConfig {
             live_sync: default_live_sync(),
             cloud_sources_synced: Vec::new(),
             energy_tariff_brl: default_energy_tariff_brl(),
+            energy_currency: default_energy_currency(),
             energy_monitoring: default_energy_monitoring(),
             theme: default_theme(),
             cloud_sse_url: String::new(),

@@ -941,7 +941,7 @@ impl TuyaBleGatt {
         for ch in chunks {
             let ms = self.t0.elapsed().as_millis();
             if redact_trace {
-                self.trace.push(format!("[+{ms:5}ms] TX[{}B]: <redacted-wifi-cred>", ch.len()));
+                self.trace.push(format!("[+{ms:5}ms] TX[{}B]: <redacted-sensitive-tx>", ch.len()));
             } else {
                 self.trace.push(format!("[+{ms:5}ms] TX[{}B]: {}", ch.len(), hex_encode(ch)));
             }
@@ -1118,10 +1118,18 @@ impl TuyaBleGatt {
     }
 }
 
+/// Opt-in BLE wire debug log guard (`SMARTBULB_BLE_DEBUG=1`).
+/// Disabled by default so routine BLE operations never write hex frames to disk.
+pub(crate) fn ble_debug_logging_enabled() -> bool {
+    std::env::var("SMARTBULB_BLE_DEBUG")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
 impl Drop for TuyaBleGatt {
     fn drop(&mut self) {
         let trace = self.drain_trace();
-        if !trace.is_empty() {
+        if !trace.is_empty() && ble_debug_logging_enabled() {
             append_debug_log(&trace);
         }
         let _ = self
@@ -1697,7 +1705,7 @@ impl AuthenticatedBleSession {
             Some(&*login_key),
             Some(&*session_key),
             3000,
-            false,
+            true,
         )?;
         let pair_code = pair_resp.data.first().copied().unwrap_or(1);
         if pair_code != 0 && pair_code != 2 {
@@ -2151,5 +2159,10 @@ mod tests {
         t1.extend_from_slice(&[20, 1, 1, 0]); // DP 20 = false
         let d1 = decode_ble_dps_payload(CMD_DP_REPORT_TIME_V3, &t1);
         assert_eq!(d1.get("20"), Some(&Value::Bool(false)));
+
+        // BLE wire logging is strictly opt-in via SMARTBULB_BLE_DEBUG=1
+        if std::env::var("SMARTBULB_BLE_DEBUG").is_err() {
+            assert!(!ble_debug_logging_enabled());
+        }
     }
 }

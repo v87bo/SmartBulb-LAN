@@ -11,19 +11,32 @@ const ENG_BASE_H: i32 = 672;
 const ID_TIMER_ENG_TICK: usize = 42;
 
 static G_ENG_TARGET: AtomicUsize = AtomicUsize::new(0);
-static G_ENG_TARIFF: AtomicUsize = AtomicUsize::new(0);
-static G_ENG_WATTS: AtomicUsize = AtomicUsize::new(0);
-static G_ENG_STANDBY: AtomicUsize = AtomicUsize::new(0);
+static G_ENG_CURRENCY: AtomicUsize = AtomicUsize::new(0);
+pub(super) static G_ENG_TARIFF: AtomicUsize = AtomicUsize::new(0);
+pub(super) static G_ENG_WATTS: AtomicUsize = AtomicUsize::new(0);
+pub(super) static G_ENG_STANDBY: AtomicUsize = AtomicUsize::new(0);
 static G_ENG_INFO_EDIT: AtomicUsize = AtomicUsize::new(0);
 static G_ENG_PERIOD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0); // 0=Daily, 1=Weekly, 2=Monthly, 3=Yearly
 static G_ENG_BUSY: AtomicBool = AtomicBool::new(false);
 static G_ENG_GEN: AtomicU32 = AtomicU32::new(0);
 
-static G_ENG_INFO_CACHE: OnceLock<Mutex<HashMap<usize, DeviceFullInfo>>> = OnceLock::new();
+static G_ENG_INFO_CACHE: OnceLock<Mutex<HashMap<String, DeviceFullInfo>>> = OnceLock::new();
 static G_ENG_OUTCOME: OnceLock<Mutex<Option<EnergyWinOutcome>>> = OnceLock::new();
 
-fn eng_info_cache() -> &'static Mutex<HashMap<usize, DeviceFullInfo>> {
+const ENG_CURRENCY_OPTIONS: [&str; 4] = ["$", "R$", "€", "£"];
+
+fn eng_info_cache() -> &'static Mutex<HashMap<String, DeviceFullInfo>> {
     G_ENG_INFO_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(super) fn clear_energy_info_cache() {
+    if let Ok(mut m) = eng_info_cache().lock() {
+        m.clear();
+    }
+}
+
+fn eng_bulb_cache_key(b: &BulbEntry, idx: usize) -> String {
+    energy::bulb_energy_key(b, idx)
 }
 
 fn eng_outcome_slot() -> &'static Mutex<Option<EnergyWinOutcome>> {
@@ -33,7 +46,8 @@ fn eng_outcome_slot() -> &'static Mutex<Option<EnergyWinOutcome>> {
 enum EnergyWinOutcome {
     DeviceInfoRefreshed {
         gen: u32,
-        bulb_idx: usize,
+        cache_key: String,
+        device_id: String,
         info: Box<DeviceFullInfo>,
         refreshed_qr: Option<Box<QrSession>>,
     },
@@ -62,30 +76,24 @@ fn set_energy_period(p: EnergyPeriod) {
     G_ENG_PERIOD.store(code, Ordering::Release);
 }
 
-fn fmt_brl(val: f64) -> String {
-    let safe = if val.is_finite() && val >= 0.0 { val } else { 0.0 };
-    format!("R$ {:.2}", safe).replace('.', ",")
+fn fmt_cost(val: f64, currency: &str) -> String {
+    energy::format_energy_cost(val, currency, false)
 }
 
-fn fmt_brl_small(val: f64) -> String {
-    let safe = if val.is_finite() && val >= 0.0 { val } else { 0.0 };
-    if safe > 0.0 && safe < 0.01 {
-        format!("R$ {:.4}", safe).replace('.', ",")
-    } else {
-        fmt_brl(safe)
-    }
+fn fmt_cost_small(val: f64, currency: &str) -> String {
+    energy::format_energy_cost(val, currency, true)
 }
 
-fn fmt_on_duration_pt(secs: f64) -> String {
+fn fmt_on_duration(secs: f64) -> String {
     let total = secs.max(0.0).round() as u64;
     let h = total / 3600;
     let m = (total % 3600) / 60;
     if h > 0 {
-        format!("{h}h {m:02}m ligada")
+        format!("{h}h {m:02}m ON")
     } else if m > 0 {
-        format!("{m}m ligada")
+        format!("{m}m ON")
     } else {
-        format!("{total}s ligada")
+        format!("{total}s ON")
     }
 }
 
@@ -114,75 +122,75 @@ fn format_device_info_text(
     let online_lbl = match info.online {
         Some(true) => "Online",
         Some(false) => "Offline",
-        None => "Não consultado (clique [Atualizar Info & Sinal])",
+        None => "Not queried (click [Refresh Info & Signal])",
     };
     let rssi_lbl = match info.rssi_dbm {
         Some(dbm) => format!("{dbm} dBm ({})", info.rssi_quality),
-        None => "Sem amostra RSSI (requer Tuya Dev / clique [Atualizar Info & Sinal])".to_string(),
+        None => "No RSSI sample (requires Tuya Dev / click [Refresh Info & Signal])".to_string(),
     };
     let pwr_lbl = match live_pwr {
-        Some(r) => format!("{:.2} W  [{} | modo={}]", r.watts, r.source_label, r.mode_label),
-        None => format!("Aguardando leitura (calibrado: {:.1}W / standby {:.1}W)", info.rated_watts, info.standby_watts),
+        Some(r) => format!("{:.2} W  [{} | mode={}]", r.watts, r.source_label, r.mode_label),
+        None => format!("Waiting for reading (calibrated: {:.1}W / standby {:.1}W)", info.rated_watts, info.standby_watts),
     };
     let has_hw_sensor = info.hardware_power_sensor || live_pwr.is_some_and(|r| r.is_hardware_sensor);
     let sensor_lbl = if has_hw_sensor {
-        "Sim (DP cur_power físico ativo)"
+        "Yes (hardware cur_power DP active)"
     } else {
-        "Não (hardware sem wattímetro — modelo físico calibrado)"
+        "No (no hardware wattmeter — calibrated LED model)"
     };
     let dps_lbl = if active_dp_keys.is_empty() {
-        "Não lidos ainda".to_string()
+        "Not read yet".to_string()
     } else {
         active_dp_keys.join(", ")
     };
     let tz_cloud = if info.time_zone.is_empty() {
-        "Não obtido da nuvem (clique [Atualizar Info & Sinal])".to_string()
+        "Not fetched from cloud (click [Refresh Info & Signal])".to_string()
     } else {
         info.time_zone.clone()
     };
     let sources = if info.cloud_sources.is_empty() {
-        "Somente Local / Não sincronizado".to_string()
+        "Local Only / Not synced".to_string()
     } else {
         info.cloud_sources.join(" + ").to_ascii_uppercase()
     };
 
-    lines.push(format!("Nome / Modelo     : {}  |  Modelo: {}", info.name, if info.model.is_empty() { "-" } else { &info.model }));
-    lines.push(format!("Produto / Categ.  : {}  |  Key: {}  |  Cat: {}",
+    lines.push(format!("Name / Model      : {}  |  Model: {}", info.name, if info.model.is_empty() { "-" } else { &info.model }));
+    lines.push(format!("Product / Categ.  : {}  |  Key: {}  |  Cat: {}",
         if info.product_name.is_empty() { "-" } else { &info.product_name },
         if info.product_key.is_empty() { "-" } else { &info.product_key },
         if info.category.is_empty() { "-" } else { &info.category },
     ));
     lines.push(format!("Device ID / UUID  : {}  |  UUID: {}",
-        if info.device_id.is_empty() { "<vazio>" } else { &info.device_id },
+        if info.device_id.is_empty() { "<empty>" } else { &info.device_id },
         if info.uuid.is_empty() { "-" } else { &info.uuid },
     ));
-    lines.push(format!("IP LAN : Porta    : {}  |  Protocolo LAN: v{}",
-        if info.lan_ip_port.is_empty() { "<não descoberto>" } else { &info.lan_ip_port },
+    lines.push(format!("LAN IP : Port     : {}  |  LAN Protocol: v{}",
+        if info.lan_ip_port.is_empty() { "<not discovered>" } else { &info.lan_ip_port },
         info.protocol_version,
     ));
-    lines.push(format!("MAC Wi-Fi / BLE   : Wi-Fi: {}  |  BLE: {}",
-        if info.wifi_mac.is_empty() { "<não descoberto>" } else { &info.wifi_mac },
+    lines.push(format!("Wi-Fi / BLE MAC   : Wi-Fi: {}  |  BLE: {}",
+        if info.wifi_mac.is_empty() { "<not discovered>" } else { &info.wifi_mac },
         if info.ble_mac.is_empty() { "-" } else { &info.ble_mac },
     ));
-    lines.push(format!("IP Público (WAN)  : {}  |  Online: {}",
+    lines.push(format!("Public IP (WAN)   : {}  |  Online: {}",
         if info.wan_ip.is_empty() { "-" } else { &info.wan_ip },
         online_lbl,
     ));
-    lines.push(format!("Sinal Wi-Fi (RSSI): {rssi_lbl}"));
-    lines.push(format!("Fuso Horário      : Lâmpada (Cloud): {tz_cloud}  |  Windows: {} ({})",
+    lines.push(format!("Wi-Fi Signal RSSI : {rssi_lbl}"));
+    lines.push(format!("Time Zone         : Bulb (Cloud): {tz_cloud}  |  Windows: {} ({})",
         info.local_time_zone, info.local_utc_offset
     ));
-    lines.push(format!("Potência Agora    : {pwr_lbl}"));
-    lines.push(format!("Sensor de Watts   : {sensor_lbl}"));
-    lines.push(format!("DPs Ativos        : {dps_lbl}"));
-    lines.push(format!("Firmware / Chave  : Firmware: {}  |  Local Key: {}",
+    lines.push(format!("Live Power        : {pwr_lbl}"));
+    lines.push(format!("Wattmeter Sensor  : {sensor_lbl}"));
+    lines.push(format!("Active DPs        : {dps_lbl}"));
+    lines.push(format!("Firmware / Key    : Firmware: {}  |  Local Key: {}",
         if info.firmware_version.is_empty() { "-" } else { &info.firmware_version },
-        if info.local_key_configured { "Configurada (16 chars, protegida)" } else { "Ausente" },
+        if info.local_key_configured { "Configured (16 chars, DPAPI protected)" } else { "Missing" },
     ));
-    lines.push(format!("Cloud / Região    : Fontes: {sources}  |  Região: {} ({})", info.cloud_region, info.cloud_endpoint));
-    lines.push(format!("Perfil de DPs     : {}", info.dp_profile_summary));
+    lines.push(format!("Cloud / Region    : Sources: {sources}  |  Region: {} ({})", info.cloud_region, info.cloud_endpoint));
+    lines.push(format!("DP Profile        : {}", info.dp_profile_summary));
     for n in &info.notes {
-        lines.push(format!("Nota              : {n}"));
+        lines.push(format!("Note              : {n}"));
     }
     lines.join("\r\n")
 }
@@ -319,11 +327,13 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
         let g = c.borrow();
         let st = g.as_ref()?;
         let tariff = st.cfg.energy_tariff_brl;
+        let currency = normalize_energy_currency(&st.cfg.energy_currency);
         match selected {
             Some(idx) => {
                 let b = st.cfg.bulbs.get(idx)?.clone();
                 let bs = st.bulb_state_at(idx);
-                let cached = eng_info_cache().lock().ok().and_then(|m| m.get(&idx).cloned());
+                let cache_key = eng_bulb_cache_key(&b, idx);
+                let cached = eng_info_cache().lock().ok().and_then(|m| m.get(&cache_key).cloned());
                 let mut info = cached.unwrap_or_else(|| tuya_cloud_ext::build_local_device_info(&st.cfg, &b));
                 if info.online.is_none() {
                     info.online = bs.online;
@@ -352,19 +362,20 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
                 });
                 Some((
                     tariff,
+                    currency,
                     Some((b.rated_watts, b.standby_watts)),
                     format_device_info_text(&info, Some(&live_r), &dp_keys),
                 ))
             }
             None => {
                 let mut lines = vec![format!(
-                    "Resumo Geral — {} Lâmpada(s) Salva(s)  |  Tarifa: {} / kWh  |  Fuso Windows: {} ({})",
+                    "Home Summary — {} Saved Bulb(s)  |  Rate: {}/kWh  |  Windows TZ: {} ({})",
                     st.cfg.bulbs.len(),
-                    fmt_brl(tariff),
+                    fmt_cost(tariff, &currency),
                     crate::util::local_timezone_id(),
                     crate::util::local_utc_offset_label(),
                 )];
-                lines.push("Selecione uma lâmpada individual em [Alvo:] acima para ver todos os campos detalhados e calibrar W.".to_string());
+                lines.push("Select an individual bulb in [Target:] above to inspect all technical fields and calibrate watts.".to_string());
                 lines.push(String::new());
                 for (i, b) in st.cfg.bulbs.iter().enumerate() {
                     let bs = st.bulb_state_at(i);
@@ -382,11 +393,11 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
                             energy::extract_hardware_power_watts(&bs.raw_dps),
                         )
                     });
-                    let ip_disp = if b.ip.is_empty() { "<sem IP>" } else { b.ip.as_str() };
+                    let ip_disp = if b.ip.is_empty() { "<no IP>" } else { b.ip.as_str() };
                     let mac_disp = if b.wifi_mac.is_empty() { "-" } else { b.wifi_mac.as_str() };
                     let rssi_disp = b.last_rssi_dbm.map(|v| format!("{v}dBm")).unwrap_or_else(|| "-".to_string());
                     lines.push(format!(
-                        "{}. {} | {:.2}W ({:.0}W nom.) | LAN={} | MAC={} | RSSI={} | TZ={}",
+                        "{}. {} | {:.2}W ({:.0}W rated) | LAN={} | MAC={} | RSSI={} | TZ={}",
                         i + 1,
                         b.name,
                         r.watts,
@@ -397,12 +408,20 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
                         if b.cloud_time_zone.is_empty() { "-" } else { b.cloud_time_zone.as_str() },
                     ));
                 }
-                Some((tariff, None, lines.join("\r\n")))
+                Some((tariff, currency, None, lines.join("\r\n")))
             }
         }
     });
 
-    if let Some((tariff, bulb_cal, info_text)) = snap {
+    if let Some((tariff, currency, bulb_cal, info_text)) = snap {
+        let hc = G_ENG_CURRENCY.load(Ordering::Acquire) as HWND;
+        if !hc.is_null() && IsWindow(hc) != 0 {
+            let cur_idx = ENG_CURRENCY_OPTIONS
+                .iter()
+                .position(|&sym| sym == currency.as_str())
+                .unwrap_or(0);
+            SendMessageW(hc, CB_SETCURSEL, cur_idx, 0);
+        }
         set_edit_string(G_ENG_TARIFF.load(Ordering::Acquire), &format!("{tariff:.2}"));
         let hw = G_ENG_WATTS.load(Ordering::Acquire) as HWND;
         let hs = G_ENG_STANDBY.load(Ordering::Acquire) as HWND;
@@ -444,7 +463,7 @@ pub(super) unsafe fn sync_energy_window_targets() {
         (list, st.cfg.active_bulb_index)
     });
     SendMessageW(ht, CB_RESETCONTENT, 0, 0);
-    let all_w = to_wide("Todas as Lâmpadas (Soma)");
+    let all_w = to_wide("All Bulbs (Total)");
     SendMessageW(ht, CB_ADDSTRING, 0, all_w.as_ptr() as LPARAM);
     for n in &names {
         let w = to_wide(n);
@@ -531,12 +550,13 @@ unsafe fn paint_energy_window(hwnd: HWND) {
 
     let period = energy_active_period();
     let selected = eng_selected_bulb();
-    let (keys, tariff, live_watts, live_sub, has_hw_sensor, mon_enabled) = UI.with(|c| {
+    let (keys, tariff, currency, live_watts, live_sub, has_hw_sensor, mon_enabled) = UI.with(|c| {
         let g = c.borrow();
         let Some(st) = g.as_ref() else {
-            return (Vec::new(), 0.85, 0.0, "Sem dados".to_string(), false, true);
+            return (Vec::new(), 0.85, default_energy_currency(), 0.0, "No data".to_string(), false, true);
         };
         let tariff = st.cfg.energy_tariff_brl;
+        let currency = normalize_energy_currency(&st.cfg.energy_currency);
         let mon_on = st.cfg.energy_monitoring;
         match selected {
             Some(idx) => {
@@ -556,9 +576,9 @@ unsafe fn paint_energy_window(hwnd: HWND) {
                             energy::extract_hardware_power_watts(&bs.raw_dps),
                         )
                     });
-                    (vec![bk], tariff, r.watts, r.source_label, r.is_hardware_sensor, mon_on)
+                    (vec![bk], tariff, currency, r.watts, r.source_label, r.is_hardware_sensor, mon_on)
                 } else {
-                    (Vec::new(), tariff, 0.0, "Sem dados".to_string(), false, mon_on)
+                    (Vec::new(), tariff, currency, 0.0, "No data".to_string(), false, mon_on)
                 }
             }
             None => {
@@ -590,8 +610,9 @@ unsafe fn paint_energy_window(hwnd: HWND) {
                 (
                     ks,
                     tariff,
+                    currency,
                     sum_w,
-                    format!("{on_cnt}/{} lâmpadas ligadas", st.cfg.bulbs.len()),
+                    format!("{on_cnt}/{} bulbs ON", st.cfg.bulbs.len()),
                     false,
                     mon_on,
                 )
@@ -604,22 +625,22 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
     draw_text(
         mem_dc,
-        "Alvo:",
-        RECT { left: s(16), top: s(14), right: s(62), bottom: s(42) },
+        "Target:",
+        RECT { left: s(16), top: s(14), right: s(64), bottom: s(42) },
         col_muted(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE,
     );
 
     // =========================================================================
-    // CARD 1: REAL-TIME POWER, COST (R$) & CALIBRATION (52..172)
+    // CARD 1: REAL-TIME POWER, COST & CALIBRATION (52..172)
     // =========================================================================
     draw_round_box(mem_dc, RECT { left: s(16), top: s(52), right: cw - s(16), bottom: s(172) }, col_card(), col_border(), rad);
 
     let kpi_col_bg = col_kpi_bg();
     let cost_per_hour = (live_watts / 1000.0) * tariff;
     let (pwr_big, pwr_sub, pwr_val_col) = if !mon_enabled {
-        ("Pausado".to_string(), "Monitoramento desativado".to_string(), col_muted())
+        ("Paused".to_string(), "Monitoring disabled".to_string(), col_muted())
     } else {
         let c = if has_hw_sensor || live_watts > 1.0 {
             col_green()
@@ -628,40 +649,39 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         } else {
             col_muted()
         };
-        let compact_sub = live_sub.replace("Estimativa Calibrada", "Calibrado");
-        (format!("{live_watts:.2} W"), truncate_chars(&compact_sub, 24), c)
+        (format!("{live_watts:.2} W"), truncate_chars(&live_sub, 24), c)
     };
     let proj_sub = if mon_enabled {
-        format!("Agora: {}/h", fmt_brl_small(cost_per_hour))
+        format!("Now: {}/h", fmt_cost_small(cost_per_hour, &currency))
     } else {
-        "Gravação em disco parada".to_string()
+        "Disk logging paused".to_string()
     };
     let kpis: [(&str, String, String, COLORREF); 4] = [
         (
-            "POTÊNCIA AGORA",
+            "LIVE POWER",
             pwr_big,
             pwr_sub,
             pwr_val_col,
         ),
         (
-            "CONSUMO NO PERÍODO",
+            "PERIOD USAGE",
             if series.total_wh >= 1000.0 {
                 format!("{:.3} kWh", series.total_kwh)
             } else {
                 format!("{:.1} Wh", series.total_wh)
             },
-            fmt_on_duration_pt(series.total_on_secs),
+            fmt_on_duration(series.total_on_secs),
             col_kpi_blue(),
         ),
         (
-            "CUSTO NO PERÍODO",
-            fmt_brl(series.total_cost_brl),
-            format!("Tarifa: {}/kWh", fmt_brl(tariff)),
+            "PERIOD COST",
+            fmt_cost(series.total_cost_brl, &currency),
+            format!("Rate: {}/kWh", fmt_cost(tariff, &currency)),
             col_green(),
         ),
         (
-            "PROJEÇÃO MENSAL",
-            format!("{}/mês", fmt_brl(series.projected_monthly_cost_brl)),
+            "MONTHLY EST.",
+            format!("{}/mo", fmt_cost(series.projected_monthly_cost_brl, &currency)),
             proj_sub,
             col_amber(),
         ),
@@ -700,35 +720,36 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     }
 
     G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-    draw_text(mem_dc, "Tarifa R$/kWh:", RECT { left: s(28), top: s(136), right: s(128), bottom: s(162) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(mem_dc, "Potência (W):", RECT { left: s(204), top: s(136), right: s(298), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    draw_text(mem_dc, "Standby (W):", RECT { left: s(368), top: s(136), right: s(456), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, "Currency:", RECT { left: s(26), top: s(136), right: s(88), bottom: s(162) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, "Rate/kWh:", RECT { left: s(146), top: s(136), right: s(214), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, "Rated W:", RECT { left: s(276), top: s(136), right: s(344), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    draw_text(mem_dc, "Standby:", RECT { left: s(404), top: s(136), right: s(466), bottom: s(162) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     // =========================================================================
-    // CARD 2: BAR CHART — DIÁRIO / SEMANAL / MENSAL / ANUAL (180..414)
+    // CARD 2: BAR CHART — DAILY / WEEKLY / MONTHLY / YEARLY (180..414)
     // =========================================================================
     draw_round_box(mem_dc, RECT { left: s(16), top: s(180), right: cw - s(16), bottom: s(414) }, col_card(), col_border(), rad);
-    let chart_title = format!("2. GRÁFICO DE CONSUMO — {}", series.period_title.to_uppercase());
+    let chart_title = format!("2. CONSUMPTION CHART — {}", series.period_title.to_uppercase());
     draw_text(
         mem_dc,
         &chart_title,
-        RECT { left: s(28), top: s(186), right: s(500), bottom: s(206) },
+        RECT { left: s(28), top: s(186), right: s(498), bottom: s(206) },
         col_blue(),
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-    let busy_tag = if G_ENG_BUSY.load(Ordering::Acquire) { " [Sincronizando...]" } else { "" };
+    let busy_tag = if G_ENG_BUSY.load(Ordering::Acquire) { " [Syncing...]" } else { "" };
     let chart_sum = if !mon_enabled {
         format!(
-            "Monitoramento desativado (0 gravações)  |  Histórico: {:.3} kWh",
+            "Monitoring paused (0 disk writes)  |  History: {:.3} kWh",
             series.total_kwh
         )
     } else {
         format!(
-            "Pico: {}  |  Total: {:.3} kWh ({}){}",
+            "Peak: {}  |  Total: {:.3} kWh ({}){}",
             fmt_wh_axis(series.peak_wh),
             series.total_kwh,
-            fmt_brl(series.total_cost_brl),
+            fmt_cost(series.total_cost_brl, &currency),
             busy_tag
         )
     };
@@ -839,9 +860,9 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     if series.total_wh <= 0.001 {
         G_AUDIT_DRAW_BG.store(plot_bg, Ordering::Relaxed);
         let empty_msg = if mon_enabled {
-            "Acumulando consumo automaticamente via Live Sync — clique [Sync Cloud 7d] para importar histórico."
+            "Recording usage automatically via Live Sync — click [Sync Cloud 7d] to backfill history."
         } else {
-            "Monitoramento de consumo desativado — clique [Monitor: OFF] para reativar (histórico anterior preservado)."
+            "Energy monitoring paused — click [Monitor: OFF] to resume (previous history preserved)."
         };
         draw_text(
             mem_dc,
@@ -860,7 +881,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(422), right: cw - s(16), bottom: ch - s(14) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "3. INFORMAÇÕES DA LÂMPADA — IP, ID, MAC, SINAL & FUSO",
+        "3. BULB TECHNICAL INFO — IP, ID, MAC, SIGNAL & TIME ZONE",
         RECT { left: s(28), top: s(430), right: s(494), bottom: s(454) },
         col_green(),
         f_bold,
@@ -910,10 +931,28 @@ unsafe extern "system" fn energy_wnd_proc(
             create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(604), s(14), s(108), s(28), ID_ENG_TAB_MONTHLY, f_bold);
             create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(718), s(14), s(106), s(28), ID_ENG_TAB_YEARLY, f_bold);
 
-            // Card 1 Calibration Inputs + Buttons
-            let h_tar = create_child(hwnd, "EDIT", "0.85", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(132), s(138), s(62), s(22), ID_ENG_EDIT_TARIFF, f_mono);
-            let h_wat = create_child(hwnd, "EDIT", "9.0", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(302), s(138), s(56), s(22), ID_ENG_EDIT_WATTS, f_mono);
-            let h_stb = create_child(hwnd, "EDIT", "0.5", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(460), s(138), s(54), s(22), ID_ENG_EDIT_STANDBY, f_mono);
+            // Card 1 Calibration Inputs (Currency + Rate + Rated W + Standby W) + Buttons
+            let h_cur = create_child(
+                hwnd,
+                "COMBOBOX",
+                "",
+                CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP,
+                s(90),
+                s(137),
+                s(52),
+                s(140),
+                ID_ENG_COMBO_CURRENCY,
+                f_ui,
+            );
+            for sym in ENG_CURRENCY_OPTIONS {
+                let w = to_wide(sym);
+                SendMessageW(h_cur, CB_ADDSTRING, 0, w.as_ptr() as LPARAM);
+            }
+            G_ENG_CURRENCY.store(h_cur as usize, Ordering::Release);
+
+            let h_tar = create_child(hwnd, "EDIT", "0.85", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(218), s(138), s(54), s(22), ID_ENG_EDIT_TARIFF, f_mono);
+            let h_wat = create_child(hwnd, "EDIT", "9.0", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(348), s(138), s(50), s(22), ID_ENG_EDIT_WATTS, f_mono);
+            let h_stb = create_child(hwnd, "EDIT", "0.5", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(470), s(138), s(46), s(22), ID_ENG_EDIT_STANDBY, f_mono);
             G_ENG_TARIFF.store(h_tar as usize, Ordering::Release);
             G_ENG_WATTS.store(h_wat as usize, Ordering::Release);
             G_ENG_STANDBY.store(h_stb as usize, Ordering::Release);
@@ -973,13 +1012,14 @@ unsafe extern "system" fn energy_wnd_proc(
                 match out {
                     EnergyWinOutcome::DeviceInfoRefreshed {
                         gen,
-                        bulb_idx,
+                        cache_key,
+                        device_id,
                         info,
                         refreshed_qr,
                     } if gen == G_ENG_GEN.load(Ordering::Acquire) => {
                         let info = *info;
                         if let Ok(mut m) = eng_info_cache().lock() {
-                            m.insert(bulb_idx, info.clone());
+                            m.insert(cache_key, info.clone());
                         }
                         let log_upd = UI.with(|cell| {
                             let mut g = cell.borrow_mut();
@@ -987,7 +1027,12 @@ unsafe extern "system" fn energy_wnd_proc(
                             if let Some(qr) = refreshed_qr {
                                 qr.save_into_config(&mut st.cfg);
                             }
-                            if let Some(b) = st.cfg.bulbs.get_mut(bulb_idx) {
+                            let target_bulb = if !device_id.trim().is_empty() {
+                                st.cfg.bulbs.iter_mut().find(|b| b.device_id.eq_ignore_ascii_case(device_id.trim()))
+                            } else {
+                                st.cfg.bulbs.get_mut(st.cfg.active_bulb_index)
+                            };
+                            if let Some(b) = target_bulb {
                                 if !info.wifi_mac.is_empty() {
                                     b.wifi_mac = info.wifi_mac.clone();
                                 }
@@ -1022,6 +1067,7 @@ unsafe extern "system" fn energy_wnd_proc(
                             sync_log_control(hl, &txt);
                         }
                         eng_sync_calibration_and_info(hwnd);
+                        eng_set_busy(hwnd, false);
                     }
                     EnergyWinOutcome::CloudBackfillDone { gen, log_line }
                         if gen == G_ENG_GEN.load(Ordering::Acquire) =>
@@ -1031,17 +1077,34 @@ unsafe extern "system" fn energy_wnd_proc(
                             sync_log_control(hl, &txt);
                         }
                         eng_sync_calibration_and_info(hwnd);
+                        eng_set_busy(hwnd, false);
                     }
                     _ => {}
                 }
             }
-            eng_set_busy(hwnd, false);
             0
         }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as u16;
             let code = ((wparam >> 16) & 0xFFFF) as u16;
             if id == ID_ENG_COMBO_TARGET && code == CBN_SELCHANGE {
+                eng_sync_calibration_and_info(hwnd);
+                return 0;
+            }
+            if id == ID_ENG_COMBO_CURRENCY && code == CBN_SELCHANGE {
+                let hc = G_ENG_CURRENCY.load(Ordering::Acquire) as HWND;
+                let cur_sel = SendMessageW(hc, CB_GETCURSEL, 0, 0).max(0) as usize;
+                let sym = ENG_CURRENCY_OPTIONS.get(cur_sel).copied().unwrap_or("$");
+                let log_upd = UI.with(|cell| {
+                    let mut g = cell.borrow_mut();
+                    let st = g.as_mut()?;
+                    st.cfg.energy_currency = sym.to_string();
+                    maybe_save_config(&st.cfg);
+                    Some(st.push_log(format!("Energy & Info: display currency set to '{sym}' (auto-saved).")))
+                });
+                if let Some((hl, txt)) = log_upd {
+                    sync_log_control(hl, &txt);
+                }
                 eng_sync_calibration_and_info(hwnd);
                 return 0;
             }
@@ -1095,6 +1158,9 @@ unsafe extern "system" fn energy_wnd_proc(
                     }
                 }
                 ID_ENG_BTN_SAVE_CAL => {
+                    let hc = G_ENG_CURRENCY.load(Ordering::Acquire) as HWND;
+                    let cur_sel = SendMessageW(hc, CB_GETCURSEL, 0, 0).max(0) as usize;
+                    let sym = ENG_CURRENCY_OPTIONS.get(cur_sel).copied().unwrap_or("$");
                     let tar_raw = read_edit_string(G_ENG_TARIFF.load(Ordering::Acquire) as HWND);
                     let wat_raw = read_edit_string(G_ENG_WATTS.load(Ordering::Acquire) as HWND);
                     let stb_raw = read_edit_string(G_ENG_STANDBY.load(Ordering::Acquire) as HWND);
@@ -1102,6 +1168,7 @@ unsafe extern "system" fn energy_wnd_proc(
                     let log_upd = UI.with(|cell| {
                         let mut g = cell.borrow_mut();
                         let st = g.as_mut()?;
+                        st.cfg.energy_currency = sym.to_string();
                         if let Some(t) = parse_f64_flexible(&tar_raw) {
                             st.cfg.energy_tariff_brl = t.clamp(0.0, 50.0);
                         }
@@ -1117,8 +1184,8 @@ unsafe extern "system" fn energy_wnd_proc(
                         }
                         maybe_save_config(&st.cfg);
                         Some(st.push_log(format!(
-                            "Energy & Info: saved tariff = {}/kWh{}.",
-                            fmt_brl(st.cfg.energy_tariff_brl),
+                            "Energy & Info: saved rate = {}/kWh{}.",
+                            fmt_cost(st.cfg.energy_tariff_brl, &st.cfg.energy_currency),
                             sel.and_then(|i| st.cfg.bulbs.get(i))
                                 .map(|b| format!(" | '{}' = {:.1}W (standby {:.1}W)", b.name, b.rated_watts, b.standby_watts))
                                 .unwrap_or_default()
@@ -1163,6 +1230,8 @@ unsafe extern "system" fn energy_wnd_proc(
                     let Some((cfg_snap, bulb_snap, mut qr_opt)) = snap else {
                         return 0;
                     };
+                    let cache_key = eng_bulb_cache_key(&bulb_snap, idx);
+                    let device_id = bulb_snap.device_id.clone();
                     let gen = G_ENG_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                     eng_set_busy(hwnd, true);
                     let hwnd_raw = hwnd as usize;
@@ -1182,7 +1251,8 @@ unsafe extern "system" fn energy_wnd_proc(
                         if let Ok(mut slot) = eng_outcome_slot().lock() {
                             *slot = Some(EnergyWinOutcome::DeviceInfoRefreshed {
                                 gen,
-                                bulb_idx: idx,
+                                cache_key,
+                                device_id,
                                 info: Box::new(info),
                                 refreshed_qr,
                             });
@@ -1293,6 +1363,7 @@ unsafe extern "system" fn energy_wnd_proc(
             G_ENG_BUSY.store(false, Ordering::Release);
             G_ENERGY_HWND.store(0, Ordering::Release);
             G_ENG_TARGET.store(0, Ordering::Release);
+            G_ENG_CURRENCY.store(0, Ordering::Release);
             G_ENG_TARIFF.store(0, Ordering::Release);
             G_ENG_WATTS.store(0, Ordering::Release);
             G_ENG_STANDBY.store(0, Ordering::Release);
@@ -1351,7 +1422,7 @@ pub(super) unsafe fn open_energy_window(owner: HWND) {
     let x = wa.left + ((wa.right - wa.left) - win_w) / 2;
     let y = wa.top + ((wa.bottom - wa.top) - win_h) / 2;
 
-    let title = to_wide("Energy Monitor & Bulb Info — Consumo (R$), Potência & Diagnóstico");
+    let title = to_wide("Energy Monitor & Bulb Info — Power, Usage & Diagnostics");
     let real_owner = resolve_main_owner(owner);
     let hw = CreateWindowExW(
         0,
@@ -1380,15 +1451,22 @@ mod energy_win_tests {
 
     #[test]
     fn test_brl_and_device_info_formatting() {
-        assert_eq!(fmt_brl(0.85), "R$ 0,85");
-        assert_eq!(fmt_brl(12.345), "R$ 12,35");
-        assert_eq!(fmt_brl_small(0.0076), "R$ 0,0076");
+        assert_eq!(fmt_cost(0.85, "R$"), "R$ 0,85");
+        assert_eq!(fmt_cost(12.345, "R$"), "R$ 12,35");
+        assert_eq!(fmt_cost_small(0.0076, "R$"), "R$ 0,0076");
+        assert_eq!(fmt_cost(0.85, "$"), "$0.85");
+        assert_eq!(fmt_cost(0.42, "€"), "€0.42");
+        assert_eq!(fmt_cost(0.35, "£"), "£0.35");
+        assert_eq!(normalize_energy_currency("brl"), "R$");
+        assert_eq!(normalize_energy_currency("usd"), "$");
+        assert_eq!(normalize_energy_currency("eur"), "€");
+        assert_eq!(normalize_energy_currency("gbp"), "£");
         assert_eq!(parse_f64_flexible("0,92"), Some(0.92));
         assert_eq!(parse_f64_flexible("12.5"), Some(12.5));
 
         let cfg = AppConfig::default();
         let bulb = BulbEntry {
-            name: "Quarto".to_string(),
+            name: "Bedroom".to_string(),
             ip: "192.168.1.50".to_string(),
             wifi_mac: "AA:BB:CC:DD:EE:FF".to_string(),
             last_rssi_dbm: Some(-54),
@@ -1398,12 +1476,12 @@ mod energy_win_tests {
         let info = tuya_cloud_ext::build_local_device_info(&cfg, &bulb);
         let dp_list = vec!["20".to_string(), "21".to_string(), "22".to_string()];
         let txt = format_device_info_text(&info, None, &dp_list);
-        assert!(txt.contains("Quarto"));
+        assert!(txt.contains("Bedroom"));
         assert!(txt.contains("192.168.1.50:6668"));
         assert!(txt.contains("AA:BB:CC:DD:EE:FF"));
         assert!(txt.contains("-54 dBm"));
         assert!(txt.contains("-03:00"));
         assert!(txt.contains("20, 21, 22"));
-        assert!(txt.contains("hardware sem wattímetro"));
+        assert!(txt.contains("no hardware wattmeter"));
     }
 }

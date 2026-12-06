@@ -103,6 +103,8 @@ pub(super) unsafe fn commit_home_rename(hwnd: HWND, log_if_changed: bool) {
     }
     apply_view_visibility(hwnd);
     tray_sync_from_state(hwnd);
+    sync_energy_window_targets();
+    sync_cloud_tools_bulbs();
 }
 
 pub(super) unsafe fn cancel_home_rename(hwnd: HWND) {
@@ -157,8 +159,22 @@ pub(super) unsafe fn sync_main_window_height(hwnd: HWND) {
         let cur_w = wr.right - wr.left;
         let cur_h = wr.bottom - wr.top;
         if cur_w != target_w || cur_h != target_h {
+            // Multi-monitor safe: resolve the exact monitor hosting the main window instead of primary-only work area
             let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-            let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
+            let center = POINT {
+                x: (wr.left + wr.right) / 2,
+                y: (wr.top + wr.bottom) / 2,
+            };
+            let hmon = MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as DWORD,
+                ..Default::default()
+            };
+            if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
+                wa = mi.rcWork;
+            } else {
+                let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
+            }
             let mut y = wr.top;
             if show_log && y + target_h > wa.bottom {
                 y = (wa.bottom - target_h).max(wa.top);

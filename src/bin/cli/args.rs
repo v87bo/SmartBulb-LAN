@@ -26,6 +26,8 @@ Core commands:
   config-show                                  Show active settings & transport status (all secrets redacted)
   live-sync [on|off]                           Show or toggle GUI background Live Sync (saved to config + synced to GUI)
   show-log [on|off]                            Show or toggle GUI Activity Log panel (saved to config + synced to GUI)
+  theme [dark|light]                           Show or toggle GUI Dark / Light theme (saved to config + synced to GUI)
+  energy-monitor [on|off]                      Show or toggle live energy consumption monitoring & ledger recording
   profile                                      Show currently synchronized DeviceProfile
   profile-refresh | sync-specs                 Sync bulb specs/profile using Sync (Auto: Cloud QR -> Tuya Dev -> LAN -> BLE)
   firmware-check                               Check current bulb firmware & OTA updates (BYOK Cloud v2.0; respects --bulb)
@@ -61,9 +63,8 @@ Discovery & setup:
   queue-state <show|on|off|white|color|scene> [--ttl <secs>]
                                                Queue desired state in Tuya v2.0 Shadow for offline/wall-switched-off bulbs
   insights [hours_1..168]                      Forensic Cloud report: Wi-Fi RSSI health, uptime, power outages & hidden DPs
-  energy [daily|weekly|monthly|yearly]         Show consumption chart (Wh/kWh), cost in R$ & monthly projection (--all supported)
-  energy-config [--tariff <R$>] [--watts <W>] [--standby <W>] [--monitor on|off]  Set BRL tariff, calibration & pause toggle
-  theme [dark|light]                           Show or toggle GUI Dark / Light theme
+  energy [daily|weekly|monthly|yearly] [--sync-cloud]  Show consumption chart, configurable currency cost & monthly estimate (--all supported)
+  energy-config [--currency <$|R$|€|£>] [--tariff <rate>] [--watts <W>] [--standby <W>] [--monitor on|off]  Configure energy monitor
   cloud-pulse [--probe] [--sse <https://...|clear>]  OmniPulse v2 / Cloud Pulse diagnostics & optional port-443 SSE stream URL
   anchor [--port <8787>] [--lan] [--token <sec>]  Run opt-in Tier-4 Home Anchor (/v2/events SSE + /v2/merkle 32B digest)
   device-info [--refresh]                      Show full bulb technical info (LAN/WAN IP, ID, MAC, RSSI, Time Zone, FW)
@@ -76,7 +77,7 @@ Discovery & setup:
   import-config <file.json>                    Import JSON backup (re-encrypts secrets with Windows DPAPI)
   gui <launch|ping|look|click-xy|click|set-slider|select|type|open|close|show|hide|wait-idle|dialog> ...
                                                Real-time Win32 GUI vision (PNG) & mouse/keyboard bridge (--agent-bridge)
-  about | version                              Show version, program metadata, config path, license & support links
+  about | version | --version | -v             Show version, program metadata, config path & license info
 
 Flags:
   --bulb <name|id|idx|ip>  (or -b)             Target a specific saved bulb without changing the active bulb
@@ -84,7 +85,7 @@ Flags:
   --json                                       Output machine-readable JSON (or NDJSON for `watch`)
   --                                           End of global flags (subsequent arguments are treated literally)
 
-License: MIT (Copyright (c) 2026 Jaefferson) — see LICENSE & THIRD_PARTY_NOTICES.md.
+License: MIT (Copyright (c) 2026 Jaefferson Queiroz) — see LICENSE & THIRD_PARTY_NOTICES.md.
 "
     );
 }
@@ -150,6 +151,32 @@ pub(crate) fn parse_cli_flags(raw_args: Vec<String>) -> ParsedCliFlags {
                     if let Some(val) = it.next() {
                         bulb_selector = Some(val);
                         continue;
+                    }
+                }
+                // Accept trailing transport override flags except on commands where `--lan`/`--ble` have own meanings
+                if !matches!(cmd.as_str(), "anchor" | "home-anchor" | "unbind") {
+                    match a.as_str() {
+                        "--auto" => {
+                            transport_override = Some("auto".to_string());
+                            continue;
+                        }
+                        "--lan" => {
+                            transport_override = Some("lan".to_string());
+                            continue;
+                        }
+                        "--qr" => {
+                            transport_override = Some("qr".to_string());
+                            continue;
+                        }
+                        "--dev" => {
+                            transport_override = Some("dev".to_string());
+                            continue;
+                        }
+                        "--ble" => {
+                            transport_override = Some("ble".to_string());
+                            continue;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -225,10 +252,19 @@ mod tests {
         assert!(!f2.json_mode);
         assert_eq!(f2.args, vec!["pair-ble", "MyWiFi", "--json"]);
 
-        // Trailing `--json` on status works
-        let f3 = parse_cli_flags(vec!["status".to_string(), "--json".to_string()]);
+        // Trailing `--json` and transport flags on status work
+        let f3 = parse_cli_flags(vec!["status".to_string(), "--lan".to_string(), "--json".to_string()]);
         assert!(f3.json_mode);
+        assert_eq!(f3.transport_override.as_deref(), Some("lan"));
         assert_eq!(f3.args, vec!["status"]);
+
+        // `anchor --lan` and `unbind --ble` keep their own subcommand flags intact!
+        let f_anchor = parse_cli_flags(vec!["anchor".to_string(), "--lan".to_string()]);
+        assert!(f_anchor.transport_override.is_none());
+        assert_eq!(f_anchor.args, vec!["anchor", "--lan"]);
+        let f_unbind = parse_cli_flags(vec!["unbind".to_string(), "--ble".to_string(), "--confirm".to_string()]);
+        assert!(f_unbind.transport_override.is_none());
+        assert_eq!(f_unbind.args, vec!["unbind", "--ble", "--confirm"]);
 
         // `--` stops flag extraction
         let f4 = parse_cli_flags(vec![

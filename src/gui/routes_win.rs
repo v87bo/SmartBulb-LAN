@@ -551,7 +551,7 @@ pub(super) unsafe fn open_routes_window(owner: HWND) {
         }
     }
     let p = G_SCALE_PCT.load(Ordering::Acquire);
-    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
+    let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let mut rc = RECT { left: 0, top: 0, right: sc(540, p), bottom: sc(388, p) };
     let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
     let w = rc.right - rc.left;

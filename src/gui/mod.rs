@@ -275,6 +275,7 @@ const ID_ENG_BTN_REFRESH_INFO: u16 = 431;
 const ID_ENG_BTN_COPY_INFO: u16 = 432;
 const ID_ENG_EDIT_INFO: u16 = 433;
 const ID_ENG_BTN_TOGGLE_MON: u16 = 434;
+const ID_ENG_COMBO_CURRENCY: u16 = 435;
 
 // Lock-free globals for re-entrant callbacks
 static G_BRUSH_INPUT: AtomicUsize = AtomicUsize::new(0);
@@ -1128,6 +1129,23 @@ unsafe fn handle_enter_key(focused: HWND) -> bool {
             return true;
         }
     }
+    if f == G_ENG_TARIFF.load(Ordering::Acquire)
+        || f == G_ENG_WATTS.load(Ordering::Acquire)
+        || f == G_ENG_STANDBY.load(Ordering::Acquire)
+    {
+        let ehw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
+        if !ehw.is_null() && IsWindow(ehw) != 0 {
+            PostMessageW(ehw, WM_COMMAND, ID_ENG_BTN_SAVE_CAL as WPARAM, 0);
+            return true;
+        }
+    }
+    if f == G_CT_RENAME.load(Ordering::Acquire) {
+        let chw = G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND;
+        if !chw.is_null() && IsWindow(chw) != 0 {
+            PostMessageW(chw, WM_COMMAND, ID_CT_BTN_RENAME as WPARAM, 0);
+            return true;
+        }
+    }
     let main_hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
     if !main_hw.is_null() {
         let is_home_rename = UI.with(|c| {
@@ -1341,19 +1359,31 @@ pub fn run_gui() -> i32 {
                 continue;
             }
             if msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE {
+                let active_win = GetActiveWindow();
                 let fly_hw = G_FLYOUT_HWND.load(Ordering::Acquire) as HWND;
-                if !fly_hw.is_null() && GetActiveWindow() == fly_hw {
+                if !fly_hw.is_null() && active_win == fly_hw {
                     close_tray_flyout();
                     continue;
                 }
-                let ct_hw = G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND;
-                if !ct_hw.is_null() && GetActiveWindow() == ct_hw {
-                    SendMessageW(ct_hw, WM_CLOSE, 0, 0);
-                    continue;
+                let mut closed_sub = false;
+                for atom in [
+                    &G_CLOUD_TOOLS_HWND,
+                    &G_ENERGY_HWND,
+                    &G_HELP_HWND,
+                    &G_ABOUT_HWND,
+                    &G_CLOUD_HWND,
+                    &G_QR_HWND,
+                    &G_ADV_HWND,
+                    &G_ROUTES_HWND,
+                ] {
+                    let shw = atom.load(Ordering::Acquire) as HWND;
+                    if !shw.is_null() && active_win == shw {
+                        SendMessageW(shw, WM_CLOSE, 0, 0);
+                        closed_sub = true;
+                        break;
+                    }
                 }
-                let eng_hw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
-                if !eng_hw.is_null() && GetActiveWindow() == eng_hw {
-                    SendMessageW(eng_hw, WM_CLOSE, 0, 0);
+                if closed_sub {
                     continue;
                 }
                 let is_ren = UI.with(|c| {
@@ -1364,6 +1394,17 @@ pub fn run_gui() -> i32 {
                 if is_ren {
                     cancel_home_rename(hwnd);
                     continue;
+                }
+                if active_win == hwnd {
+                    let in_detail = UI.with(|c| {
+                        c.borrow()
+                            .as_ref()
+                            .is_some_and(|s| s.view != MainView::Home && !s.busy)
+                    });
+                    if in_detail {
+                        PostMessageW(hwnd, WM_COMMAND, ID_BTN_BACK_HOME as WPARAM, 0);
+                        continue;
+                    }
                 }
             }
             let active = GetActiveWindow();

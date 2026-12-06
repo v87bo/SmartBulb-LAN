@@ -471,7 +471,16 @@ pub(super) unsafe fn tray_hide_window(hwnd: HWND, show_hint: bool) -> bool {
         return false;
     }
     close_tray_flyout();
-    for atom in [&G_HELP_HWND, &G_CLOUD_HWND, &G_QR_HWND, &G_ADV_HWND, &G_ABOUT_HWND, &G_ROUTES_HWND] {
+    for atom in [
+        &G_HELP_HWND,
+        &G_CLOUD_HWND,
+        &G_QR_HWND,
+        &G_ADV_HWND,
+        &G_ABOUT_HWND,
+        &G_ROUTES_HWND,
+        &G_CLOUD_TOOLS_HWND,
+        &G_ENERGY_HWND,
+    ] {
         let h = atom.load(Ordering::Acquire) as HWND;
         if !h.is_null() && IsWindow(h) != 0 {
             ShowWindow(h, SW_HIDE);
