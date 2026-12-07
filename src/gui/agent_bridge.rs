@@ -209,6 +209,11 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                 continue;
             }
 
+            let mut client_pid: DWORD = 0;
+            unsafe {
+                let _ = GetNamedPipeClientProcessId(h_pipe, &mut client_pid);
+            }
+
             // Read one JSON line (capped at 64 KB)
             let mut req_bytes = Vec::with_capacity(512);
             let mut buf = [0u8; 4096];
@@ -234,6 +239,7 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
 
             let line = String::from_utf8_lossy(&req_bytes);
             let trimmed = line.trim();
+            let mut should_stop_after_reply = false;
             let resp_val = if trimmed.is_empty() {
                 json!({ "ok": false, "error_code": "ERR_EMPTY_CMD", "error": "Empty agent command" })
             } else {
@@ -241,10 +247,40 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                     Ok(v) => {
                         let token = v["token"].as_str().unwrap_or("");
                         match ai_consent::verify_token_ct(token) {
-                            Err((code, msg)) => json!({ "ok": false, "error_code": code, "error": msg }),
+                            Err((code, msg, auto_revoked)) => {
+                                crate::trace::record_span(
+                                    0,
+                                    0,
+                                    "ai.bridge",
+                                    "auth_denied",
+                                    0,
+                                    false,
+                                    format!("pid={client_pid} code={code} auto_revoked={auto_revoked}"),
+                                );
+                                if auto_revoked {
+                                    should_stop_after_reply = true;
+                                    let hw = hwnd_raw as HWND;
+                                    if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                        let kind = if code == "ERR_LOCKED_OUT" { 1usize } else { 0usize };
+                                        unsafe {
+                                            let _ = PostMessageW(hw, WM_APP_AI_REVOKED, kind, 0);
+                                        }
+                                    }
+                                }
+                                json!({ "ok": false, "error_code": code, "error": msg, "client_pid": client_pid })
+                            }
                             Ok(tier) => {
                                 let action = v["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
                                 let win_name = v["window"].as_str().unwrap_or("main");
+                                crate::trace::record_span(
+                                    0,
+                                    0,
+                                    "ai.bridge",
+                                    "auth_ok",
+                                    0,
+                                    true,
+                                    format!("pid={client_pid} tier={} action={action}", tier.code_name()),
+                                );
                                 if let Err((code, msg)) = ai_consent::authorize_action(tier, &action, None, win_name) {
                                     json!({ "ok": false, "error_code": code, "error": msg, "ai_tier": tier.code_name() })
                                 } else if action == "wait_idle" {
@@ -307,6 +343,9 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
             unsafe {
                 let _ = FlushFileBuffers(h_pipe);
                 let _ = DisconnectNamedPipe(h_pipe);
+            }
+            if should_stop_after_reply {
+                break;
             }
         }
 
@@ -1640,7 +1679,7 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
 // LIVE PIXEL CAPTURE (PrintWindow) + PURE-RUST LOSSLESS RGB PNG ENCODER
 // =========================================================================
 
-unsafe fn capture_window_bgra(
+pub(super) unsafe fn capture_window_bgra(
     hwnd: HWND,
     cw: i32,
     ch: i32,

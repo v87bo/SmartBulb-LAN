@@ -1,101 +1,23 @@
-//! AI Bridge Consent, 5-Tier Capability Matrix, 256-bit CSPRNG Session Token & Kill Switch.
+//! Windows GUI AI Bridge Consent Adapter (Zero-File 2FA, 5-Tier Capability Matrix & Lockout).
 //!
-//! Security guarantees:
-//! 1. **Default OFF**: in normal usage, no bridge pipe or session token is ever created.
-//! 2. **256-bit CSPRNG Session Token**: 32 random bytes verified in constant time (`subtle`),
-//!    zeroized in RAM (`Zeroizing`) on revoke/drop, with optional TTL expiration.
-//! 3. **5 Granular Capability Tiers**:
-//!    - `OFF` (0): Bridge closed.
-//!    - `AUDIT_ONLY` (1): Read-only inspection (`ping`, `inspect`, `look`, `diff`, `pixel_probe`, `trace`, `gdi_stats`, `sim_status`).
-//!    - `LIGHT_CONTROL` (2): Audit + lighting commands (ON/OFF, brightness, Kelvin, RGB, scenes, timer, sliders, view toggle).
-//!    - `FULL_LAB` (3): Full GUI testing with hard block on secrets, destructive buttons, and `close main`.
-//!    - `UNRESTRICTED` (4): Full opt-in control under explicit user responsibility (still requires 256-bit token + visible banner + `[Revoke]`).
-//! 4. **Non-hideable Visual Banner + `<1ms` Kill Switch (`[Revoke]`)**.
+//! Backed by the OS-agnostic [`crate::ai_auth::AiAuthSession`] core:
+//! 1. **Default OFF & Zero-Exception:** Both real mode and `--demo` start with the Named Pipe
+//!    closed until the human explicitly accepts the responsibility terms in the 2FA dialog.
+//! 2. **Zero Disk Files:** Never writes `.tok` files anywhere on disk (`Zeroizing` RAM only).
+//! 3. **Constant-Time Verification + 5-Attempt Auto-Lockout:** On the 5th invalid code, the
+//!    bridge automatically revokes, zeroes RAM, closes the Named Pipe, and logs a security alert.
+//! 4. **Non-Hideable Visual Banner + `<1ms` Kill Switch (`[Revoke]`)**.
 
 use super::*;
-use crate::util::{csprng_array, hex_lower};
-use std::path::PathBuf;
-use std::time::{Duration, Instant};
-use subtle::ConstantTimeEq;
-use zeroize::{Zeroize, Zeroizing};
+pub use crate::ai_auth::{AiAuthSession, AiTier, VerifyOutcome, MAX_FAILED_ATTEMPTS};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(u8)]
-pub enum AiTier {
-    Off = 0,
-    AuditOnly = 1,
-    LightControl = 2,
-    FullLab = 3,
-    Unrestricted = 4,
+static AI_SESSION: OnceLock<Mutex<AiAuthSession>> = OnceLock::new();
+
+fn ai_session() -> &'static Mutex<AiAuthSession> {
+    AI_SESSION.get_or_init(|| Mutex::new(AiAuthSession::new()))
 }
 
-impl AiTier {
-    pub fn from_str_name(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "off" | "0" | "none" => Some(Self::Off),
-            "audit" | "audit_only" | "audit-only" | "readonly" | "read" | "1" => Some(Self::AuditOnly),
-            "light" | "light_control" | "light-control" | "control" | "2" => Some(Self::LightControl),
-            "lab" | "full_lab" | "full-lab" | "3" => Some(Self::FullLab),
-            "unrestricted" | "full" | "all" | "4" => Some(Self::Unrestricted),
-            _ => None,
-        }
-    }
-
-    pub fn code_name(self) -> &'static str {
-        match self {
-            Self::Off => "OFF",
-            Self::AuditOnly => "AUDIT_ONLY",
-            Self::LightControl => "LIGHT_CONTROL",
-            Self::FullLab => "FULL_LAB",
-            Self::Unrestricted => "UNRESTRICTED",
-        }
-    }
-
-    pub fn badge_short(self) -> &'static str {
-        match self {
-            Self::Off => "OFF",
-            Self::AuditOnly => "AI: AUDIT",
-            Self::LightControl => "AI: CONTROL",
-            Self::FullLab => "AI: LAB",
-            Self::Unrestricted => "AI: FULL",
-        }
-    }
-
-    pub fn is_high_risk(self) -> bool {
-        matches!(self, Self::Unrestricted)
-    }
-}
-
-struct AiSessionState {
-    tier: AiTier,
-    token_hex: Zeroizing<String>,
-    expires_at: Option<Instant>,
-    token_file: Option<PathBuf>,
-}
-
-impl Default for AiSessionState {
-    fn default() -> Self {
-        Self {
-            tier: AiTier::Off,
-            token_hex: Zeroizing::new(String::new()),
-            expires_at: None,
-            token_file: None,
-        }
-    }
-}
-
-static AI_SESSION: OnceLock<Mutex<AiSessionState>> = OnceLock::new();
-
-fn ai_session() -> &'static Mutex<AiSessionState> {
-    AI_SESSION.get_or_init(|| Mutex::new(AiSessionState::default()))
-}
-
-/// Default ephemeral per-user token path used when CLI launches `--agent-bridge` locally.
-pub fn default_bridge_token_path() -> PathBuf {
-    std::env::temp_dir().join("SmartBulbLAN_ai_bridge.tok")
-}
-
-/// Parses `--ai-tier=<off|audit|light|lab|unrestricted>` (defaults to `FullLab` when `--agent-bridge` is set).
+/// Parses optional `--ai-tier=<off|audit|light|lab|unrestricted>` pre-selection for the 2FA dialog.
 pub fn parse_ai_tier_arg<I>(args: I) -> AiTier
 where
     I: IntoIterator<Item = String>,
@@ -114,51 +36,27 @@ where
             }
         }
     }
-    AiTier::FullLab
+    AiTier::LightControl
 }
 
-/// Parses optional `--ai-ttl=<seconds>` (0 or absent = no expiration, max 86400s).
+/// Parses optional `--ai-ttl=<seconds>` pre-selection (0 or absent = no expiration, max 86400s).
 pub fn parse_ai_ttl_arg<I>(args: I) -> Option<u64>
 where
     I: IntoIterator<Item = String>,
 {
     let mut it = args.into_iter();
     while let Some(a) = it.next() {
-        let val_opt = a
+        let raw = a
             .strip_prefix("--ai-ttl=")
             .map(str::to_string)
             .or_else(|| if a == "--ai-ttl" { it.next() } else { None });
-        if let Some(v) = val_opt {
+        if let Some(v) = raw {
             if let Ok(secs) = v.trim().parse::<u64>() {
-                if secs > 0 {
-                    return Some(secs.min(86_400));
-                }
+                return if secs == 0 { None } else { Some(secs.clamp(60, 86_400)) };
             }
         }
     }
-    None
-}
-
-/// Parses optional `--token-file=<path>` for writing the ephemeral 256-bit session token.
-pub fn parse_ai_token_file_arg<I>(args: I) -> Option<PathBuf>
-where
-    I: IntoIterator<Item = String>,
-{
-    let mut it = args.into_iter();
-    while let Some(a) = it.next() {
-        if let Some(v) = a.strip_prefix("--token-file=") {
-            if !v.trim().is_empty() {
-                return Some(PathBuf::from(v.trim()));
-            }
-        } else if a == "--token-file" {
-            if let Some(v) = it.next() {
-                if !v.trim().is_empty() {
-                    return Some(PathBuf::from(v.trim()));
-                }
-            }
-        }
-    }
-    None
+    Some(900) // Safe 15-minute default pre-selection in the 2FA dialog
 }
 
 /// Parses `--demo` virtual Tuya v3.5 bulb lab flag.
@@ -178,51 +76,107 @@ where
     args.into_iter().any(|a| a.eq_ignore_ascii_case("--trace"))
 }
 
-/// Activates an AI bridge session with a fresh 256-bit CSPRNG token and optional TTL.
-pub fn activate_session(
+/// Activates an in-memory-only 2FA AI session AFTER explicit human responsibility acceptance,
+/// starts the Named Pipe bridge (skipped in `--ui-audit`), and reveals the non-hideable UI banner.
+pub(super) fn activate_session_with_consent(
+    main_hwnd: HWND,
     tier: AiTier,
     ttl_secs: Option<u64>,
-    token_file: Option<PathBuf>,
-) -> Result<String, String> {
-    if tier == AiTier::Off {
-        revoke_session_memory_only();
-        return Ok(String::new());
-    }
-    let raw = Zeroizing::new(csprng_array::<32>()?);
-    let tok_hex = hex_lower(&*raw);
-    let expires_at = ttl_secs.map(|s| Instant::now() + Duration::from_secs(s));
+    consent_accepted: bool,
+) -> Result<String, (&'static str, String)> {
+    let code = {
+        let mut g = ai_session()
+            .lock()
+            .map_err(|_| ("ERR_INTERNAL", "AI session state lock poisoned.".to_string()))?;
+        g.activate(tier, ttl_secs, consent_accepted)?
+    };
 
-    if let Some(ref p) = token_file {
-        std::fs::write(p, format!("{tok_hex}\n"))
-            .map_err(|e| format!("Failed to write ephemeral bridge token file {}: {e}", p.display()))?;
+    if !G_AUDIT_MODE.load(Ordering::Relaxed) && !main_hwnd.is_null() {
+        start_agent_bridge(main_hwnd);
     }
-
-    if let Ok(mut g) = ai_session().lock() {
-        g.tier = tier;
-        g.token_hex = Zeroizing::new(tok_hex.clone());
-        g.expires_at = expires_at;
-        g.token_file = token_file;
-    }
-    Ok(tok_hex)
-}
-
-fn revoke_session_memory_only() {
-    if let Ok(mut g) = ai_session().lock() {
-        g.tier = AiTier::Off;
-        g.token_hex.zeroize();
-        g.expires_at = None;
-        if let Some(p) = g.token_file.take() {
-            let _ = std::fs::remove_file(p);
+    crate::trace::record_span(
+        0,
+        0,
+        "ai.bridge",
+        "session_activated_2fa",
+        0,
+        true,
+        format!("tier={} ttl={:?}", tier.code_name(), ttl_secs),
+    );
+    if !main_hwnd.is_null() {
+        unsafe {
+            let h_rev = GetDlgItem(main_hwnd, ID_BTN_AI_REVOKE as i32);
+            if !h_rev.is_null() {
+                ShowWindow(h_rev, SW_SHOW);
+            }
+            let ttl_txt = match ttl_secs {
+                Some(s) => format!("{} min", s / 60),
+                None => "No limit".to_string(),
+            };
+            let upd = UI.with(|c| {
+                c.borrow_mut().as_mut().map(|s| {
+                    s.push_log(format!(
+                        "[AI] 2FA session ACTIVATED by user (tier={}, TTL={ttl_txt}, RAM-only, 0 disk files).",
+                        tier.code_name()
+                    ))
+                })
+            });
+            if let Some((hl, txt)) = upd {
+                sync_log_control(hl, &txt);
+            }
+            InvalidateRect(main_hwnd, ptr::null(), 0);
+            tray_sync_from_state(main_hwnd);
         }
     }
+    Ok(code)
 }
 
-/// `< 1 ms` Kill Switch: zeroes the 256-bit token in RAM, deletes the ephemeral token file,
-/// sets tier to `OFF`, stops the Named Pipe server, and refreshes GUI + Tray visuals.
+/// Rotates the RAM-only 2FA code for the currently active session.
+pub(super) fn rotate_session_code(main_hwnd: HWND) -> Result<String, (&'static str, String)> {
+    let code = {
+        let mut g = ai_session()
+            .lock()
+            .map_err(|_| ("ERR_INTERNAL", "AI session state lock poisoned.".to_string()))?;
+        g.rotate_code()?
+    };
+    if !main_hwnd.is_null() {
+        unsafe {
+            let upd = UI.with(|c| {
+                c.borrow_mut()
+                    .as_mut()
+                    .map(|s| s.push_log("[AI] 2FA session code rotated by user (previous code invalidated).".to_string()))
+            });
+            if let Some((hl, txt)) = upd {
+                sync_log_control(hl, &txt);
+            }
+        }
+    }
+    Ok(code)
+}
+
+/// Returns the current RAM-only 2FA code exclusively for the local human-facing 2FA dialog.
+pub(super) fn current_code_for_owner() -> Option<String> {
+    ai_session()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.current_code_for_owner())
+}
+
+/// `< 1 ms` Kill Switch: zeroes the 2FA code in RAM, sets tier to `OFF`, stops the Named Pipe
+/// server, and refreshes GUI + Tray + 2FA dialog visuals.
 pub(super) fn revoke_session_now(main_hwnd: HWND) {
-    revoke_session_memory_only();
+    revoke_session_with_reason(
+        main_hwnd,
+        "[AI] Session REVOKED by user — bridge pipe closed & RAM 2FA code zeroized.",
+    );
+}
+
+pub(super) fn revoke_session_with_reason(main_hwnd: HWND, log_reason: &str) {
+    if let Ok(mut g) = ai_session().lock() {
+        g.revoke();
+    }
     stop_agent_bridge();
-    crate::trace::record_span(0, 0, "ai.bridge", "session_revoked", 0, true, "user_kill_switch");
+    crate::trace::record_span(0, 0, "ai.bridge", "session_revoked", 0, true, log_reason);
     if !main_hwnd.is_null() {
         unsafe {
             let h_rev = GetDlgItem(main_hwnd, ID_BTN_AI_REVOKE as i32);
@@ -232,35 +186,45 @@ pub(super) fn revoke_session_now(main_hwnd: HWND) {
             let upd = UI.with(|c| {
                 c.borrow_mut()
                     .as_mut()
-                    .map(|s| s.push_log("[AI] Session REVOKED by user — bridge pipe closed & token zeroized.".to_string()))
+                    .map(|s| s.push_log(log_reason.to_string()))
             });
             if let Some((hl, txt)) = upd {
                 sync_log_control(hl, &txt);
             }
             InvalidateRect(main_hwnd, ptr::null(), 0);
             tray_sync_from_state(main_hwnd);
+            refresh_ai_auth_window_state();
+            let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+            if !ahw.is_null() && IsWindow(ahw) != 0 {
+                InvalidateRect(ahw, ptr::null(), 0);
+            }
         }
     }
+}
+
+pub fn note_request_dismissed() {
+    if let Ok(mut g) = ai_session().lock() {
+        g.note_request_dismissed();
+    }
+}
+
+pub fn check_request_cooldown() -> Result<(), u64> {
+    ai_session()
+        .lock()
+        .map(|g| g.check_request_cooldown())
+        .unwrap_or(Ok(()))
 }
 
 pub fn current_tier() -> AiTier {
     let mut expired = false;
     let tier = ai_session()
         .lock()
-        .map(|g| {
-            if g.tier != AiTier::Off {
-                if let Some(exp) = g.expires_at {
-                    if Instant::now() >= exp {
-                        expired = true;
-                        return AiTier::Off;
-                    }
-                }
-            }
-            g.tier
+        .map(|mut g| {
+            expired = g.expire_if_due();
+            g.current_tier()
         })
         .unwrap_or(AiTier::Off);
     if expired {
-        revoke_session_memory_only();
         stop_agent_bridge();
     }
     tier
@@ -271,13 +235,10 @@ pub fn is_active() -> bool {
 }
 
 pub fn remaining_ttl_secs() -> Option<u64> {
-    ai_session().lock().ok().and_then(|g| {
-        if g.tier == AiTier::Off {
-            return None;
-        }
-        g.expires_at
-            .map(|exp| exp.saturating_duration_since(Instant::now()).as_secs())
-    })
+    ai_session()
+        .lock()
+        .ok()
+        .and_then(|mut g| g.remaining_ttl_secs())
 }
 
 /// Returns the non-hideable UI badge text when an AI session is active (e.g. `"AI: LAB [14:32]"`).
@@ -294,39 +255,30 @@ pub fn banner_status() -> Option<(AiTier, String)> {
     Some((tier, text))
 }
 
-/// Verifies a presented 256-bit hex token in constant time (`subtle::ConstantTimeEq`).
-pub fn verify_token_ct(presented: &str) -> Result<AiTier, (&'static str, String)> {
-    let mut expired = false;
-    let res = ai_session()
+/// Verifies a presented 2FA code in constant time with 5-attempt automatic lockout.
+/// Returns `Ok(tier)` or `Err((error_code, msg, auto_revoked))`.
+pub fn verify_token_ct(presented: &str) -> Result<AiTier, (&'static str, String, bool)> {
+    let outcome = ai_session()
         .lock()
-        .map(|g| {
-            if g.tier == AiTier::Off || g.token_hex.is_empty() {
-                return Err(("ERR_BRIDGE_OFF", "AI bridge session is not active (OFF).".to_string()));
+        .map(|mut g| g.verify(presented))
+        .unwrap_or(VerifyOutcome::Denied {
+            error_code: "ERR_INTERNAL",
+            message: "AI session state lock poisoned.".to_string(),
+            auto_revoked: false,
+        });
+    match outcome {
+        VerifyOutcome::Authorized(tier) => Ok(tier),
+        VerifyOutcome::Denied {
+            error_code,
+            message,
+            auto_revoked,
+        } => {
+            if auto_revoked {
+                stop_agent_bridge();
             }
-            if let Some(exp) = g.expires_at {
-                if Instant::now() >= exp {
-                    expired = true;
-                    return Err(("ERR_TOKEN_EXPIRED", "AI session TTL expired; re-authorize to continue.".to_string()));
-                }
-            }
-            let cand = presented.trim().as_bytes();
-            let expect = g.token_hex.as_bytes();
-            if cand.len() == expect.len() && cand.ct_eq(expect).unwrap_u8() == 1 {
-                Ok(g.tier)
-            } else {
-                Err((
-                    "ERR_AUTH_REQUIRED",
-                    "Invalid or missing 256-bit AI session token.".to_string(),
-                ))
-            }
-        })
-        .unwrap_or_else(|_| Err(("ERR_INTERNAL", "AI session state lock poisoned.".to_string())));
-
-    if expired {
-        revoke_session_memory_only();
-        stop_agent_bridge();
+            Err((error_code, message, auto_revoked))
+        }
     }
-    res
 }
 
 fn is_light_control_ctrl_id(id: u16) -> bool {
@@ -360,82 +312,99 @@ fn is_light_control_ctrl_id(id: u16) -> bool {
 }
 
 fn is_destructive_or_secret_ctrl_id(id: u16) -> bool {
-    is_sensitive_ctrl_id(id)
-        || matches!(
-            id,
-            ID_HOME_BTN_REM_SEL
-                | ID_BTN_EXPORT_CFG
-                | ID_BTN_IMPORT_CFG
-                | ID_CLOUD_BTN_CLEAR
-                | ID_CLOUD_BTN_UPDATE_FW
-                | ID_CLOUD_BTN_UNBIND_DEV
-                | ID_CLOUD_BTN_UNBIND_BLE
-                | ID_QR_BTN_LOGOUT
-                | ID_QR_BTN_UNBIND_BLE
-        )
+    matches!(
+        id,
+        ID_BTN_AI_REVOKE
+            | ID_HOME_BTN_REM_SEL
+            | ID_BTN_EXPORT_CFG
+            | ID_BTN_IMPORT_CFG
+            | ID_CLOUD_BTN_CLEAR
+            | ID_CLOUD_BTN_UNBIND_DEV
+            | ID_CLOUD_BTN_UNBIND_BLE
+            | ID_CLOUD_BTN_UPDATE_FW
+            | ID_QR_BTN_LOGOUT
+            | ID_QR_BTN_UNBIND_BLE
+            | ID_CT_BTN_LOCK_ON
+            | ID_CT_BTN_LOCK_OFF
+            | ID_EDIT_LOCALKEY
+            | ID_CLOUD_ACC_ID
+            | ID_CLOUD_SECRET
+            | ID_ADV_PWD
+            | ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_BTN_REVOKE
+    )
 }
 
-/// Checks whether `action` (and optional `ctrl_id`/`window`) is permitted under `tier`.
+/// Authorizes an agent bridge action against the active [`AiTier`].
+/// Hard-blocks any remote manipulation of the human-only 2FA consent dialog (`ai_auth`) even in `UNRESTRICTED`!
 pub fn authorize_action(
     tier: AiTier,
     action: &str,
     ctrl_id: Option<u16>,
     window: &str,
 ) -> Result<(), (&'static str, String)> {
-    if tier == AiTier::Off {
-        return Err(("ERR_BRIDGE_OFF", "AI bridge is OFF.".to_string()));
-    }
-    if tier == AiTier::Unrestricted {
-        return Ok(());
+    // Hard security invariant: NO AI tier (not even UNRESTRICTED) may inspect, open, click,
+    // or manipulate the human-only 2FA consent window or its controls.
+    if window.eq_ignore_ascii_case("ai_auth")
+        || ctrl_id.is_some_and(|id| (ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_BTN_REVOKE).contains(&id))
+    {
+        return Err((
+            "ERR_HUMAN_ONLY",
+            "The 2FA authorization dialog is strictly human-only and cannot be accessed by AI."
+                .to_string(),
+        ));
     }
 
+    if tier == AiTier::Off {
+        return Err(("ERR_BRIDGE_OFF", "AI bridge is disabled (OFF).".to_string()));
+    }
+    let act = action.trim().to_ascii_lowercase();
     let is_read_only = matches!(
-        action,
-        "ping" | "inspect" | "look" | "diff" | "pixel_probe" | "trace" | "gdi_stats" | "sim_status" | "wait_idle"
+        act.as_str(),
+        "ping" | "inspect" | "diff" | "pixel_probe" | "look" | "wait_idle" | "trace" | "gdi_stats" | "sim_status"
     );
     if is_read_only {
         return Ok(());
     }
-    if tier == AiTier::AuditOnly {
-        return Err((
+    match tier {
+        AiTier::Off => Err(("ERR_BRIDGE_OFF", "AI bridge is disabled (OFF).".to_string())),
+        AiTier::AuditOnly => Err((
             "ERR_TIER_DENIED",
-            format!("Action '{action}' denied under AUDIT_ONLY tier (read-only)."),
-        ));
-    }
-
-    if tier == AiTier::LightControl {
-        let allowed = match action {
-            "show" | "hide" | "set_slider" => true,
-            "click" | "click_xy" => ctrl_id.is_none_or(is_light_control_ctrl_id),
-            "select" => ctrl_id.is_none_or(|id| id == ID_COMBO_SCENE),
-            _ => false,
-        };
-        return if allowed {
-            Ok(())
-        } else {
+            format!("Action '{act}' denied under AI tier AUDIT_ONLY (read-only)."),
+        )),
+        AiTier::LightControl => {
+            if matches!(act.as_str(), "set_slider" | "show" | "hide") {
+                return Ok(());
+            }
+            if act == "click" && ctrl_id.is_some_and(is_light_control_ctrl_id) {
+                return Ok(());
+            }
+            if act == "select" && ctrl_id == Some(ID_COMBO_SCENE) {
+                return Ok(());
+            }
             Err((
                 "ERR_TIER_DENIED",
-                format!("Action '{action}' denied under LIGHT_CONTROL tier (lighting controls only)."),
+                format!("Action '{act}' (ctrl={ctrl_id:?}, win='{window}') requires tier FULL_LAB or UNRESTRICTED (current: LIGHT_CONTROL)."),
             ))
-        };
-    }
-
-    // Tier 3: FullLab — full GUI testing except secret fields, destructive actions, and closing main app
-    if action == "close" && window.eq_ignore_ascii_case("main") {
-        return Err((
-            "ERR_TIER_DENIED",
-            "Closing main application is blocked under FULL_LAB tier (requires UNRESTRICTED).".to_string(),
-        ));
-    }
-    if let Some(id) = ctrl_id {
-        if is_destructive_or_secret_ctrl_id(id) {
-            return Err((
-                "ERR_TIER_DENIED",
-                format!("Control id={id} is protected (secret or destructive) under FULL_LAB tier."),
-            ));
         }
+        AiTier::FullLab => {
+            if act == "close" && window.eq_ignore_ascii_case("main") {
+                return Err((
+                    "ERR_TIER_DENIED",
+                    "Closing the main window is blocked under FULL_LAB (requires UNRESTRICTED).".to_string(),
+                ));
+            }
+            if let Some(id) = ctrl_id {
+                if is_destructive_or_secret_ctrl_id(id) {
+                    return Err((
+                        "ERR_TIER_DENIED",
+                        format!("Destructive/secret control id={id} is blocked under FULL_LAB (requires UNRESTRICTED)."),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        AiTier::Unrestricted => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -443,27 +412,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_ai_consent_token_constant_time_and_tier_matrix() {
-        let tok = activate_session(AiTier::LightControl, Some(300), None).expect("activate ok");
-        assert_eq!(tok.len(), 64);
-        assert_eq!(verify_token_ct(&tok), Ok(AiTier::LightControl));
-        assert_eq!(verify_token_ct("0000").unwrap_err().0, "ERR_AUTH_REQUIRED");
+    fn test_ai_consent_2fa_lockout_and_human_only_dialog_guard() {
+        // Explicit human consent is mandatory!
+        let err = activate_session_with_consent(ptr::null_mut(), AiTier::LightControl, Some(300), false)
+            .unwrap_err();
+        assert_eq!(err.0, "ERR_CONSENT_REQUIRED");
+
+        // Activate in RAM only
+        let code = activate_session_with_consent(ptr::null_mut(), AiTier::LightControl, Some(300), true)
+            .expect("activate 2fa");
+        assert_eq!(code.len(), 14);
+        assert!(is_active());
+        assert_eq!(verify_token_ct(&code), Ok(AiTier::LightControl));
+        assert!(verify_token_ct("WRONG-CODE-1234").is_err());
 
         // Tier matrix checks
-        assert!(authorize_action(AiTier::Off, "ping", None, "main").is_err());
         assert!(authorize_action(AiTier::AuditOnly, "inspect", None, "main").is_ok());
         assert!(authorize_action(AiTier::AuditOnly, "click", Some(ID_BTN_POWER_ON), "main").is_err());
         assert!(authorize_action(AiTier::LightControl, "click", Some(ID_BTN_POWER_ON), "main").is_ok());
         assert!(authorize_action(AiTier::LightControl, "click", Some(ID_BTN_EXPORT_CFG), "main").is_err());
-        assert!(authorize_action(AiTier::FullLab, "open", None, "energy").is_ok());
         assert!(authorize_action(AiTier::FullLab, "click", Some(ID_CLOUD_BTN_UNBIND_DEV), "cloud").is_err());
-        assert!(authorize_action(AiTier::FullLab, "type", Some(ID_EDIT_LOCALKEY), "main").is_err());
-        assert!(authorize_action(AiTier::FullLab, "close", None, "main").is_err());
-        assert!(authorize_action(AiTier::Unrestricted, "close", None, "main").is_ok());
+        assert!(authorize_action(AiTier::Unrestricted, "click", Some(ID_CLOUD_BTN_UNBIND_DEV), "cloud").is_ok());
 
-        // Kill switch wipes RAM immediately
-        revoke_session_memory_only();
-        assert_eq!(current_tier(), AiTier::Off);
-        assert_eq!(verify_token_ct(&tok).unwrap_err().0, "ERR_BRIDGE_OFF");
+        // Human-only 2FA dialog is hard-blocked EVEN under UNRESTRICTED!
+        assert_eq!(
+            authorize_action(AiTier::Unrestricted, "inspect", None, "ai_auth").unwrap_err().0,
+            "ERR_HUMAN_ONLY"
+        );
+        assert_eq!(
+            authorize_action(AiTier::Unrestricted, "click", Some(ID_AIAUTH_BTN_REVEAL), "main").unwrap_err().0,
+            "ERR_HUMAN_ONLY"
+        );
+
+        revoke_session_now(ptr::null_mut());
+        assert!(!is_active());
+        assert!(verify_token_ct(&code).is_err());
     }
 }

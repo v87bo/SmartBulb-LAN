@@ -20,6 +20,7 @@ mod about_win;
 mod actions_discovery;
 mod adv_win;
 mod agent_bridge;
+mod ai_auth_win;
 pub mod ai_consent;
 mod audit;
 mod backup;
@@ -45,6 +46,7 @@ use about_win::*;
 use actions_discovery::*;
 use adv_win::*;
 use agent_bridge::*;
+use ai_auth_win::*;
 use audit::*;
 use backup::*;
 use cloud_tools_win::*;
@@ -112,6 +114,7 @@ const WM_APP_LIVE_SYNC: UINT = WM_APP + 10;
 const WM_APP_CLOUD_TOOLS_DONE: UINT = WM_APP + 11;
 const WM_APP_ENERGY_DONE: UINT = WM_APP + 12;
 const WM_APP_BLE_PROBE_DONE: UINT = WM_APP + 13;
+const WM_APP_AI_REVOKED: UINT = WM_APP + 15;
 const ID_TIMER_QR_KEEPALIVE: usize = 1;
 
 // Main window button IDs
@@ -309,6 +312,8 @@ static G_ADV_HWND: AtomicUsize = AtomicUsize::new(0);
 static G_ADV_REG: AtomicBool = AtomicBool::new(false);
 static G_ABOUT_HWND: AtomicUsize = AtomicUsize::new(0);
 static G_ABOUT_REG: AtomicBool = AtomicBool::new(false);
+static G_AI_AUTH_HWND: AtomicUsize = AtomicUsize::new(0);
+static G_AI_AUTH_REG: AtomicBool = AtomicBool::new(false);
 
 // Opt-in headless/structured UI self-audit mode (`--ui-audit [output.json]`).
 // Zero overhead in normal GUI usage; never touches user config or network/BLE.
@@ -1386,6 +1391,12 @@ pub(super) unsafe fn refresh_all_windows_language() {
         SetWindowTextW(eng_hw, wt.as_ptr());
         sync_energy_window_targets();
     }
+    let ai_hw = G_AI_AUTH_HWND.load(Ordering::Acquire) as HWND;
+    if !ai_hw.is_null() && IsWindow(ai_hw) != 0 {
+        let wt = to_wide(t(TextKey::AiAuthWinTitle));
+        SetWindowTextW(ai_hw, wt.as_ptr());
+        sync_ai_auth_combos(ai_hw);
+    }
 
     let atoms = [
         &G_MAIN_HWND,
@@ -1394,6 +1405,7 @@ pub(super) unsafe fn refresh_all_windows_language() {
         &G_QR_HWND,
         &G_ADV_HWND,
         &G_ABOUT_HWND,
+        &G_AI_AUTH_HWND,
         &G_ROUTES_HWND,
         &G_CLOUD_TOOLS_HWND,
         &G_ENERGY_HWND,
@@ -1413,6 +1425,27 @@ pub(super) unsafe fn refresh_all_windows_language() {
     }
 }
 
+/// Parses optional `--capture-dir=<dir>` strictly for offline `--ui-audit` visual inspection.
+pub fn parse_audit_capture_dir_arg<I>(args: I) -> Option<std::path::PathBuf>
+where
+    I: IntoIterator<Item = String>,
+{
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        let raw = arg
+            .strip_prefix("--capture-dir=")
+            .map(str::to_string)
+            .or_else(|| if arg == "--capture-dir" { it.next() } else { None });
+        if let Some(v) = raw {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(std::path::PathBuf::from(trimmed));
+            }
+        }
+    }
+    None
+}
+
 pub fn run_gui() -> i32 {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if ai_consent::parse_trace_arg(cli_args.clone()) {
@@ -1423,24 +1456,22 @@ pub fn run_gui() -> i32 {
         G_LANG_OVERRIDE.store(true, Ordering::Release);
     }
     if let Some(out_path) = parse_ui_audit_arg(cli_args.clone()) {
-        let forced_scale = parse_audit_scale_arg(cli_args);
-        return run_ui_audit(&out_path, forced_scale);
+        let forced_scale = parse_audit_scale_arg(cli_args.clone());
+        let cap_dir = parse_audit_capture_dir_arg(cli_args);
+        return run_ui_audit(&out_path, forced_scale, cap_dir);
     }
     let demo_mode = ai_consent::parse_demo_arg(cli_args.clone());
     let start_in_tray = !demo_mode && parse_start_in_tray_arg(cli_args.clone());
-    let enable_agent_bridge = parse_agent_bridge_arg(cli_args.clone());
+    let request_ai_auth = parse_agent_bridge_arg(cli_args.clone());
     let ai_tier = ai_consent::parse_ai_tier_arg(cli_args.clone());
-    let ai_ttl = ai_consent::parse_ai_ttl_arg(cli_args.clone());
-    let ai_tok_file = ai_consent::parse_ai_token_file_arg(cli_args)
-        .or_else(|| if enable_agent_bridge { Some(ai_consent::default_bridge_token_path()) } else { None });
+    let ai_ttl = ai_consent::parse_ai_ttl_arg(cli_args);
     if demo_mode {
         G_DEMO_MODE.store(true, Ordering::Release);
         crate::energy::set_energy_audit_mode(true);
         let _ = crate::sim_bulb::start_global_demo_lab();
     }
-    if enable_agent_bridge && ai_tier != ai_consent::AiTier::Off {
-        let _ = ai_consent::activate_session(ai_tier, ai_ttl, ai_tok_file);
-    }
+    // Zero-Exception security invariant: neither real mode nor `--demo` ever auto-activates the
+    // AI bridge or writes any `.tok` file; the Named Pipe stays OFF until human 2FA consent!
     unsafe {
         let co_hr = CoInitializeEx(
             ptr::null_mut(),
@@ -1461,29 +1492,42 @@ pub fn run_gui() -> i32 {
             MAIN_WIN_CLASS_NAME
         });
 
-        // Atomic single-instance guard via named kernel mutex (skipped in --demo sandbox so users
-        // and AI agents can launch the virtual bulb lab cleanly alongside a running Tray instance!).
+        // Atomic single-instance guard via named kernel mutex (always BEFORE any AI request!).
         let _mutex_guard = if !demo_mode {
             let mutex_name = to_wide("Local\\SmartBulbLAN_SingleInstance");
             let h_mutex = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
             let already_running = !h_mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
             if already_running {
-                if !start_in_tray {
-                    for _ in 0..15 {
-                        let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
-                        if !existing.is_null() && IsWindow(existing) != 0 {
+                for _ in 0..15 {
+                    let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
+                    if !existing.is_null() && IsWindow(existing) != 0 {
+                        if request_ai_auth {
+                            let _ = PostMessageW(
+                                existing,
+                                WM_APP_AI_REQUEST,
+                                ai_tier as WPARAM,
+                                ai_ttl.unwrap_or(0) as LPARAM,
+                            );
+                        } else if !start_in_tray {
                             let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
-                            break;
                         }
-                        thread::sleep(Duration::from_millis(50));
+                        break;
                     }
+                    thread::sleep(Duration::from_millis(50));
                 }
                 let _ = OwnedHandleGuard(h_mutex);
                 return 0;
             }
             let existing = FindWindowW(cls_name.as_ptr(), ptr::null());
             if !existing.is_null() && IsWindow(existing) != 0 {
-                if !start_in_tray {
+                if request_ai_auth {
+                    let _ = PostMessageW(
+                        existing,
+                        WM_APP_AI_REQUEST,
+                        ai_tier as WPARAM,
+                        ai_ttl.unwrap_or(0) as LPARAM,
+                    );
+                } else if !start_in_tray {
                     let _ = PostMessageW(existing, WM_APP_SHOW_MAIN, 0, 0);
                 }
                 let _ = OwnedHandleGuard(h_mutex);
@@ -1555,8 +1599,13 @@ pub fn run_gui() -> i32 {
             ShowWindow(hwnd, SW_SHOW);
             UpdateWindow(hwnd);
         }
-        if enable_agent_bridge {
-            start_agent_bridge(hwnd);
+        if request_ai_auth {
+            let _ = PostMessageW(
+                hwnd,
+                WM_APP_AI_REQUEST,
+                ai_tier as WPARAM,
+                ai_ttl.unwrap_or(0) as LPARAM,
+            );
         }
 
         let mut msg: MSG = std::mem::zeroed();
@@ -1580,6 +1629,7 @@ pub fn run_gui() -> i32 {
                     &G_ENERGY_HWND,
                     &G_HELP_HWND,
                     &G_ABOUT_HWND,
+                    &G_AI_AUTH_HWND,
                     &G_CLOUD_HWND,
                     &G_QR_HWND,
                     &G_ADV_HWND,

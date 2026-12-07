@@ -361,6 +361,12 @@ unsafe extern "system" fn audit_enum_child_proc(child: HWND, lparam: LPARAM) -> 
     1
 }
 
+static AUDIT_CAPTURE_DIR: OnceLock<Mutex<Option<std::path::PathBuf>>> = OnceLock::new();
+
+fn audit_capture_dir() -> &'static Mutex<Option<std::path::PathBuf>> {
+    AUDIT_CAPTURE_DIR.get_or_init(|| Mutex::new(None))
+}
+
 unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWindowReport {
     pump_messages();
     if let Ok(mut list) = audit_texts().lock() {
@@ -522,6 +528,25 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
         ReleaseDC(hwnd, hdc);
     }
 
+    if let Some(cap_dir) = audit_capture_dir().lock().ok().and_then(|g| g.clone()) {
+        if cw > 0 && ch > 0 {
+            // Give DWM ~35ms to composite freshly opened subwindows before PrintWindow snapshot
+            // (zero overhead during normal CI `--ui-audit` when `--capture-dir` is unset).
+            thread::sleep(Duration::from_millis(35));
+            pump_messages();
+            let redact_rects: Vec<[i32; 4]> = controls
+                .iter()
+                .filter(|c| is_sensitive_ctrl_id(c.id))
+                .map(|c| c.rect)
+                .collect();
+            if let Ok(bgra) = capture_window_bgra(hwnd, cw, ch, &redact_rects) {
+                let png = encode_png_from_bgra(cw as u32, ch as u32, &bgra);
+                let _ = std::fs::create_dir_all(&cap_dir);
+                let _ = std::fs::write(cap_dir.join(format!("{win_name}.png")), &png);
+            }
+        }
+    }
+
     // Pairwise control overlap detection (>1px overlap in both X and Y).
     let mut overlaps: Vec<AuditOverlap> = Vec::new();
     for i in 0..controls.len() {
@@ -570,8 +595,15 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
     }
 }
 
-pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32 {
+pub(super) fn run_ui_audit(
+    out_path: &std::path::Path,
+    forced_scale: u32,
+    capture_dir: Option<std::path::PathBuf>,
+) -> i32 {
     G_AUDIT_MODE.store(true, Ordering::Release);
+    if let Ok(mut g) = audit_capture_dir().lock() {
+        *g = capture_dir;
+    }
     i18n::set_active_lang(Lang::En);
     crate::energy::set_energy_audit_mode(true);
     let exit_code = unsafe {
@@ -1188,8 +1220,52 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
         pump_messages();
         let about_hw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
         let about_opened = !about_hw.is_null() && IsWindow(about_hw) != 0;
+        let mut aiauth_ok = false;
+        let mut aiauth_detail = "About window did not open".to_string();
         if about_opened {
             windows.push(inspect_window(about_hw, "AboutSupport", scale_pct));
+
+            // Open AI 2FA Authorization dialog from About & Options and verify mandatory consent + mask!
+            SendMessageW(about_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_ABOUT_BTN_AI_AUTH as usize), 0);
+            pump_messages();
+            let ai_hw = G_AI_AUTH_HWND.load(Ordering::Acquire) as HWND;
+            let ai_opened = !ai_hw.is_null() && IsWindow(ai_hw) != 0;
+            if ai_opened {
+                let h_act = GetDlgItem(ai_hw, ID_AIAUTH_BTN_ACTIVATE as i32);
+                let act_initially_disabled = !h_act.is_null() && IsWindowEnabled(h_act) == 0;
+                let initially_off = !ai_consent::is_active();
+                windows.push(inspect_window(ai_hw, "AiAuth2FA_Dark", scale_pct));
+
+                // Check terms checkbox -> Activate button becomes enabled
+                SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_CHK_ACCEPT as usize), 0);
+                pump_messages();
+                let act_enabled_after_chk = !h_act.is_null() && IsWindowEnabled(h_act) != 0;
+
+                // Activate -> session active in RAM & code starts MASKED (not revealed!)
+                SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_ACTIVATE as usize), 0);
+                pump_messages();
+                let activated_masked = ai_consent::is_active() && !ai_auth_code_revealed();
+
+                // Revoke -> session back to OFF cleanly
+                SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_REVOKE as usize), 0);
+                pump_messages();
+                let revoked_ok = !ai_consent::is_active();
+
+                SendMessageW(ai_hw, WM_CLOSE, 0, 0);
+                pump_messages();
+                let ai_closed = G_AI_AUTH_HWND.load(Ordering::Acquire) == 0;
+                aiauth_ok = ai_opened
+                    && act_initially_disabled
+                    && initially_off
+                    && act_enabled_after_chk
+                    && activated_masked
+                    && revoked_ok
+                    && ai_closed;
+                aiauth_detail = format!(
+                    "opened={ai_opened}, init_dis={act_initially_disabled}, init_off={initially_off}, en_after_chk={act_enabled_after_chk}, active_masked={activated_masked}, revoked={revoked_ok}, closed={ai_closed}"
+                );
+            }
+
             SendMessageW(about_hw, WM_CLOSE, 0, 0);
             pump_messages();
         }
@@ -1198,6 +1274,11 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
             name: "subwindow_about_support".to_string(),
             passed: about_opened && about_closed,
             detail: format!("opened={about_opened}, closed_cleanly={about_closed}"),
+        });
+        interactions.push(AuditInteraction {
+            name: "ai_auth_2fa_consent_and_mask".to_string(),
+            passed: aiauth_ok,
+            detail: aiauth_detail,
         });
 
         SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_CLOUD_TOOLS as usize), 0);
@@ -1350,6 +1431,16 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
                             pump_messages();
                         }
                     }
+                    if btn_id == ID_BTN_ABOUT {
+                        SendMessageW(sub_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_ABOUT_BTN_AI_AUTH as usize), 0);
+                        pump_messages();
+                        let ai_lhw = G_AI_AUTH_HWND.load(Ordering::Acquire) as HWND;
+                        if !ai_lhw.is_null() && IsWindow(ai_lhw) != 0 {
+                            windows.push(inspect_window(ai_lhw, "AiAuth2FA_Light", scale_pct));
+                            SendMessageW(ai_lhw, WM_CLOSE, 0, 0);
+                            pump_messages();
+                        }
+                    }
                     SendMessageW(sub_hw, WM_CLOSE, 0, 0);
                     pump_messages();
                 }
@@ -1408,6 +1499,14 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
                     && UI.with(|c| c.borrow().as_ref().is_some_and(|s| s.cfg.language == "pt-br"));
             }
             windows.push(inspect_window(ab_lang_hw, "AboutSupport_PTBR", scale_pct));
+            SendMessageW(ab_lang_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_ABOUT_BTN_AI_AUTH as usize), 0);
+            pump_messages();
+            let ai_pt = G_AI_AUTH_HWND.load(Ordering::Acquire) as HWND;
+            if !ai_pt.is_null() && IsWindow(ai_pt) != 0 {
+                windows.push(inspect_window(ai_pt, "AiAuth2FA_PTBR", scale_pct));
+                SendMessageW(ai_pt, WM_CLOSE, 0, 0);
+                pump_messages();
+            }
             SendMessageW(ab_lang_hw, WM_CLOSE, 0, 0);
             pump_messages();
         }
@@ -1511,6 +1610,9 @@ pub(super) fn run_ui_audit(out_path: &std::path::Path, forced_scale: u32) -> i32
             1
         }
     };
+    if let Ok(mut g) = audit_capture_dir().lock() {
+        *g = None;
+    }
     G_AUDIT_MODE.store(false, Ordering::Release);
     crate::energy::set_energy_audit_mode(false);
     exit_code

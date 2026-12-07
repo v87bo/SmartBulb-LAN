@@ -674,6 +674,53 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             process_pending_agent_commands(hwnd);
             0
         }
+        WM_APP_AI_REQUEST => {
+            if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+                match ai_consent::check_request_cooldown() {
+                    Ok(()) => {
+                        let req_tier = ai_consent::AiTier::from_u8((wparam & 0xFF) as u8);
+                        let req_ttl = lparam.max(0) as u64;
+                        let sugg_tier = if req_tier == ai_consent::AiTier::Off {
+                            None
+                        } else {
+                            Some(req_tier)
+                        };
+                        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                            tray_show_window(hwnd);
+                        }
+                        open_ai_auth_window(hwnd, sugg_tier, Some(req_ttl));
+                        let upd = UI.with(|c| {
+                            c.borrow_mut().as_mut().map(|s| {
+                                s.push_log("[AI] Access authorization requested — waiting for user 2FA terms approval.".to_string())
+                            })
+                        });
+                        if let Some((hl, txt)) = upd {
+                            sync_log_control(hl, &txt);
+                        }
+                    }
+                    Err(secs_left) => {
+                        let upd = UI.with(|c| {
+                            c.borrow_mut().as_mut().map(|s| {
+                                s.push_log(format!("[AI] Access request throttled ({secs_left}s anti-spam cooldown active)."))
+                            })
+                        });
+                        if let Some((hl, txt)) = upd {
+                            sync_log_control(hl, &txt);
+                        }
+                    }
+                }
+            }
+            0
+        }
+        WM_APP_AI_REVOKED => {
+            let reason = if wparam == 1 {
+                "[AI] SECURITY LOCKOUT: 5 invalid 2FA attempts — bridge automatically closed & RAM code zeroized."
+            } else {
+                "[AI] Session TTL expired — bridge automatically closed & RAM code zeroized."
+            };
+            ai_consent::revoke_session_with_reason(hwnd, reason);
+            0
+        }
         WM_APP_LIVE_SYNC => {
             apply_pending_live_sync_updates(hwnd);
             0
@@ -1777,7 +1824,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             tuya_lan::close_pooled_lan();
             tuya_cloud::clear_token_cache();
             G_QR_GEN.fetch_add(1, Ordering::AcqRel);
-            for atom in [&G_HELP_HWND, &G_CLOUD_HWND, &G_QR_HWND, &G_ADV_HWND, &G_ABOUT_HWND, &G_ROUTES_HWND, &G_CLOUD_TOOLS_HWND, &G_ENERGY_HWND, &G_FLYOUT_HWND] {
+            for atom in [&G_HELP_HWND, &G_CLOUD_HWND, &G_QR_HWND, &G_ADV_HWND, &G_ABOUT_HWND, &G_AI_AUTH_HWND, &G_ROUTES_HWND, &G_CLOUD_TOOLS_HWND, &G_ENERGY_HWND, &G_FLYOUT_HWND] {
                 let h = atom.swap(0, Ordering::AcqRel) as HWND;
                 if !h.is_null() && IsWindow(h) != 0 {
                     DestroyWindow(h);

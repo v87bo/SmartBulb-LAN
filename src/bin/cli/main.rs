@@ -2730,6 +2730,106 @@ fn main() {
             handle_device_info(flags.bulb_selector.as_deref(), &args, json_mode)
         }
         "cloud-pulse" | "pulse" => handle_cloud_pulse(&args, json_mode),
+        "ai-auth" | "ai-consent" => (|| -> Result<(), String> {
+            use smartbulb_lan::ai_auth::{masked_2fa_code, AiAuthSession, AiTier};
+            use smartbulb_lan::i18n::{self, Lang};
+            if !platform::is_interactive_human_tty() {
+                return Err(
+                    "[ERR_TTY_REQUIRED] `ai-auth` requires an interactive physical human terminal (piped/non-TTY AI execution is blocked by design). On Windows GUI, use `gui request` to prompt the user on screen."
+                        .to_string(),
+                );
+            }
+            let cfg = load_config();
+            let lang = i18n::resolve_lang(&cfg.language);
+            let mut tier = AiTier::LightControl;
+            let mut ttl_secs: Option<u64> = Some(900);
+            let mut run_mcp = false;
+            let mut i = 1;
+            while i < args.len() {
+                let a = &args[i];
+                if let Some(v) = a.strip_prefix("--tier=").or_else(|| a.strip_prefix("--ai-tier=")) {
+                    tier = AiTier::from_str_name(v)
+                        .filter(|&t| t != AiTier::Off)
+                        .ok_or_else(|| format!("Invalid tier '{v}' (use audit|light|lab|unrestricted)."))?;
+                } else if (a == "--tier" || a == "--ai-tier") && i + 1 < args.len() {
+                    tier = AiTier::from_str_name(&args[i + 1])
+                        .filter(|&t| t != AiTier::Off)
+                        .ok_or_else(|| format!("Invalid tier '{}'.", args[i + 1]))?;
+                    i += 1;
+                } else if let Some(v) = a.strip_prefix("--ttl=").or_else(|| a.strip_prefix("--ai-ttl=")) {
+                    let s = v.trim().parse::<u64>().map_err(|_| format!("Invalid TTL '{v}'."))?;
+                    ttl_secs = if s == 0 { None } else { Some(s.clamp(60, 86_400)) };
+                } else if a == "--run-mcp" {
+                    run_mcp = true;
+                }
+                i += 1;
+            }
+
+            let ttl_label = match ttl_secs {
+                Some(s) => format!("{} min", s / 60),
+                None => if lang == Lang::PtBr { "Sem limite".to_string() } else { "No limit".to_string() },
+            };
+            if lang == Lang::PtBr {
+                println!("=== SmartBulb-LAN — Autorização de Acesso IA (2FA · Zero Arquivos) ===");
+                println!("Nível escolhido : {} | Validade: {}", tier.code_name(), ttl_label);
+                println!("Termo           : {}", i18n::tr(Lang::PtBr, i18n::TextKey::AiAuthTermsBody));
+                if tier.is_high_risk() {
+                    println!("AVISO           : {}", i18n::tr(Lang::PtBr, i18n::TextKey::AiAuthTermsUnrestrictedWarn));
+                }
+                println!("\nDigite ACEITO (ou I ACCEPT) no seu teclado físico para confirmar:");
+            } else {
+                println!("=== SmartBulb-LAN — AI Access Authorization (2FA · Zero Disk Files) ===");
+                println!("Selected Tier   : {} | Time Limit: {}", tier.code_name(), ttl_label);
+                println!("Terms           : {}", i18n::tr(Lang::En, i18n::TextKey::AiAuthTermsBody));
+                if tier.is_high_risk() {
+                    println!("WARNING         : {}", i18n::tr(Lang::En, i18n::TextKey::AiAuthTermsUnrestrictedWarn));
+                }
+                println!("\nType I ACCEPT (or ACEITO) on your physical keyboard to continue:");
+            }
+
+            let answer = platform::read_physical_tty_line()?;
+            let ok_terms = answer.eq_ignore_ascii_case("I ACCEPT") || answer.eq_ignore_ascii_case("ACEITO");
+            if !ok_terms {
+                return Err("Authorization cancelled — responsibility terms were not accepted.".to_string());
+            }
+
+            let mut sess = AiAuthSession::new();
+            let code = sess
+                .activate(tier, ttl_secs, true)
+                .map_err(|(c, m)| format!("[{c}] {m}"))?;
+
+            if lang == Lang::PtBr {
+                println!("\nCódigo 2FA gerado em RAM (0 arquivos .tok): {}", masked_2fa_code());
+                println!("Pressione ENTER quando ninguém estiver vendo sua tela para revelar o código...");
+            } else {
+                println!("\n2FA code generated in RAM (0 `.tok` files): {}", masked_2fa_code());
+                println!("Press ENTER when your screen is private to reveal the 2FA code...");
+            }
+            let _ = platform::read_physical_tty_line()?;
+
+            if lang == Lang::PtBr {
+                println!("\n  CÓDIGO 2FA : {code}");
+                println!("  Uso        : passe `--token={code}` ou `SMARTBULB_AI_TOKEN={code}` à sua IA.");
+                println!("  Segurança  : bloqueio automático após 5 tentativas erradas.");
+            } else {
+                println!("\n  2FA CODE   : {code}");
+                println!("  Usage      : pass `--token={code}` or `SMARTBULB_AI_TOKEN={code}` to your AI.");
+                println!("  Security   : automatic lockout after 5 invalid attempts.");
+            }
+
+            if run_mcp {
+                let mcp_tier = match tier {
+                    AiTier::Off => mcp::McpTier::Off,
+                    AiTier::AuditOnly => mcp::McpTier::AuditOnly,
+                    AiTier::LightControl => mcp::McpTier::LightControl,
+                    AiTier::FullLab => mcp::McpTier::FullLab,
+                    AiTier::Unrestricted => mcp::McpTier::Unrestricted,
+                };
+                eprintln!("[MCP] Starting stdio server (tier={}, 2FA RAM-only lockout active)...", tier.code_name());
+                mcp::run_mcp_stdio_loop(mcp_tier, Some(sess), None)?;
+            }
+            Ok(())
+        })(),
         "anchor" | "home-anchor" => handle_anchor(&args),
         other => Err(format!("Unknown command: '{other}'. Use --help.")),
     };

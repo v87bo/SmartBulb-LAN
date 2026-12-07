@@ -11,9 +11,10 @@ pub(super) const ID_ABOUT_COMBO_LANG: u16 = 364;
 pub(super) const ID_ABOUT_BTN_HOTKEYS: u16 = 365;
 pub(super) const ID_ABOUT_BTN_STARTUP: u16 = 366;
 pub(super) const ID_ABOUT_BTN_DIAG: u16 = 367;
+pub(super) const ID_ABOUT_BTN_AI_AUTH: u16 = 368;
 
 const ABOUT_BASE_W: i32 = 584;
-const ABOUT_BASE_H: i32 = 456;
+const ABOUT_BASE_H: i32 = 492;
 
 static G_ABOUT_LANG_COMBO: AtomicUsize = AtomicUsize::new(0);
 
@@ -79,12 +80,13 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             let h_diag = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(330), s(220), s(224), s(30), ID_ABOUT_BTN_DIAG, f_bold);
             let h_hk = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(260), s(256), s(32), ID_ABOUT_BTN_HOTKEYS, f_bold);
             let h_st = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(298), s(260), s(256), s(32), ID_ABOUT_BTN_STARTUP, f_bold);
+            let h_ai = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(298), s(526), s(30), ID_ABOUT_BTN_AI_AUTH, f_bold);
 
             // Bottom 2x2 action links
-            let h_git = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(368), s(268), s(34), ID_ABOUT_BTN_GITHUB, f_bold);
-            let h_rel = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(368), s(268), s(34), ID_ABOUT_BTN_DONATE, f_bold);
-            let h_cfg = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(408), s(268), s(34), ID_ABOUT_BTN_CFG_DIR, f_bold);
-            let h_crd = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(408), s(268), s(34), ID_ABOUT_BTN_CREDITS, f_bold);
+            let h_git = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(404), s(268), s(34), ID_ABOUT_BTN_GITHUB, f_bold);
+            let h_rel = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(404), s(268), s(34), ID_ABOUT_BTN_DONATE, f_bold);
+            let h_cfg = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(444), s(268), s(34), ID_ABOUT_BTN_CFG_DIR, f_bold);
+            let h_crd = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(444), s(268), s(34), ID_ABOUT_BTN_CREDITS, f_bold);
 
             let h_tip = create_tooltip_window(hwnd, p);
             if !h_tip.is_null() {
@@ -92,6 +94,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 add_tooltip(h_tip, hwnd, h_diag, "Copy Markdown diagnostics for bug reports (automatically scrubs all IPs, MACs, Device IDs, Local Keys & tokens).");
                 add_tooltip(h_tip, hwnd, h_hk, "Opt-in global Windows hotkeys (default OFF): Ctrl+Alt+L toggles power; Ctrl+Alt+Up/Down adjusts brightness even inside games.");
                 add_tooltip(h_tip, hwnd, h_st, "Opt-in Start with Windows via standard Startup\\SmartBulb-LAN.lnk (--tray). Zero Windows Registry writes!");
+                add_tooltip(h_tip, hwnd, h_ai, "Authorize local AI / MCP access via capture-shielded 2FA code (zero disk files, 5-attempt lockout, instant Revoke).");
                 add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
                 add_tooltip(h_tip, hwnd, h_rel, "Open GitHub Releases to check for new portable Windows x64 updates & SHA-256 checksums.");
                 add_tooltip(h_tip, hwnd, h_cfg, "Open the local folder containing smartbulb_config.json in Windows Explorer.");
@@ -186,8 +189,8 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
 
-            // Card 2: Preferences & Zero-Bloat Opt-In Tools (194..358)
-            let card2 = RECT { left: s(16), top: s(194), right: cr.right - s(16), bottom: s(358) };
+            // Card 2: Preferences & Zero-Bloat Opt-In Tools (194..394)
+            let card2 = RECT { left: s(16), top: s(194), right: cr.right - s(16), bottom: s(394) };
             draw_round_box(hdc, card2, col_card(), col_border(), rad);
             draw_text(
                 hdc,
@@ -208,7 +211,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             draw_text(
                 hdc,
                 t(TextKey::AboutShortcutsHint),
-                RECT { left: s(28), top: s(300), right: cr.right - s(28), bottom: s(352) },
+                RECT { left: s(28), top: s(336), right: cr.right - s(28), bottom: s(388) },
                 col_muted(),
                 f_ui,
                 DT_LEFT | DT_WORDBREAK,
@@ -304,6 +307,9 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                         if !G_AUDIT_MODE.load(Ordering::Relaxed) {
                             let _ = copy_redacted_diagnostics(hwnd);
                         }
+                    }
+                    ID_ABOUT_BTN_AI_AUTH => {
+                        open_ai_auth_window(hwnd, None, None);
                     }
                     ID_ABOUT_BTN_DONATE if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
                         shell_open_target(hwnd, APP_RELEASES_URL);

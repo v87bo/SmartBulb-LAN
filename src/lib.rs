@@ -1,3 +1,4 @@
+pub mod ai_auth;
 pub mod anchor;
 pub mod ap_provisioning;
 pub mod ble;

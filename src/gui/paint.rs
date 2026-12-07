@@ -214,6 +214,13 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_ABOUT_BTN_HOTKEYS => (neutral.0, t(TextKey::AboutBtnHotkeysOff), neutral.1, col_card(), neutral.2),
         ID_ABOUT_BTN_STARTUP => (neutral.0, t(TextKey::AboutBtnStartupOff), neutral.1, col_card(), neutral.2),
         ID_ABOUT_BTN_DIAG => (rgb(14, 116, 144), t(TextKey::AboutBtnCopyDiag), None, col_card(), None),
+        ID_ABOUT_BTN_AI_AUTH => (rgb(67, 56, 202), t(TextKey::AboutBtnAiAuth), None, col_card(), None),
+        ID_AIAUTH_CHK_ACCEPT => (col_input_bg(), "Accept Terms", None, col_card(), None),
+        ID_AIAUTH_BTN_ACTIVATE => (rgb(5, 150, 105), t(TextKey::AiAuthBtnActivate), None, col_card(), None),
+        ID_AIAUTH_BTN_REVEAL => (rgb(37, 99, 235), t(TextKey::AiAuthBtnReveal), None, col_card(), None),
+        ID_AIAUTH_BTN_COPY => (rgb(14, 116, 144), t(TextKey::AiAuthBtnCopy), None, col_card(), None),
+        ID_AIAUTH_BTN_ROTATE => (neutral.0, t(TextKey::AiAuthBtnRotate), neutral.1, col_card(), neutral.2),
+        ID_AIAUTH_BTN_REVOKE => (rgb(185, 28, 28), t(TextKey::AiAuthBtnRevoke), None, col_card(), None),
         ID_CLOUD_BTN_DEVS => (rgb(21, 128, 61), "Fetch Devices & Keys", None, col_bg(), None),
         ID_CLOUD_BTN_TOKEN => (rgb(37, 99, 235), "Pair New Bulb ->", None, col_bg(), None),
         ID_CLOUD_BTN_REFRESH_SPEC => (rgb(15, 118, 110), "Refresh Bulb Specs", None, col_bg(), None),
@@ -390,6 +397,42 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 fg_custom = Some(col_btn_neutral_fg());
                 custom_border = Some(col_btn_neutral_border());
                 dynamic_text = Some(t(TextKey::AboutBtnStartupOff).to_string());
+            }
+        }
+        ID_ABOUT_BTN_AI_AUTH => {
+            if let Some((tier, badge)) = ai_consent::banner_status() {
+                base_col = if tier.is_high_risk() {
+                    rgb(185, 28, 28)
+                } else {
+                    rgb(21, 128, 61)
+                };
+                fg_custom = None;
+                custom_border = None;
+                dynamic_text = Some(format!("{}  [{badge}]", t(TextKey::AboutBtnAiAuth)));
+            }
+        }
+        ID_AIAUTH_CHK_ACCEPT => {
+            let checked = ai_auth_terms_accepted();
+            outer_bg = col_card();
+            if checked {
+                base_col = rgb(29, 78, 216);
+                fg_custom = Some(rgb(255, 255, 255));
+                custom_border = Some(if is_light_theme() { rgb(29, 78, 216) } else { rgb(147, 197, 253) });
+                dynamic_text = Some("✓".to_string());
+            } else {
+                base_col = col_input_bg();
+                custom_border = Some(rgb(100, 116, 139));
+                dynamic_text = Some(String::new());
+            }
+        }
+        ID_AIAUTH_BTN_REVEAL => {
+            if ai_auth_code_revealed() {
+                base_col = rgb(180, 83, 9);
+                fg_custom = None;
+                custom_border = None;
+                dynamic_text = Some(t(TextKey::AiAuthBtnHide).to_string());
+            } else {
+                dynamic_text = Some(t(TextKey::AiAuthBtnReveal).to_string());
             }
         }
         ID_ENG_BTN_TOGGLE_MON => {

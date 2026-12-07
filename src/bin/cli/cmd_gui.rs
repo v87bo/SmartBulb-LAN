@@ -1,14 +1,14 @@
 #[cfg(windows)]
 use serde_json::{json, Value};
 #[cfg(windows)]
-use smartbulb_lan::gui::ai_consent;
+use smartbulb_lan::ai_auth::AiTier;
+#[cfg(windows)]
+use smartbulb_lan::platform;
 #[cfg(windows)]
 use smartbulb_lan::win32_ui;
-#[cfg(windows)]
-use std::thread;
-#[cfg(windows)]
-use std::time::Duration;
 
+/// Resolves the ephemeral 2FA session code strictly from explicit `--token` or `SMARTBULB_AI_TOKEN`
+/// environment variable (ZERO `.tok` files on disk!).
 #[cfg(windows)]
 fn resolve_bridge_token(explicit: Option<&str>) -> String {
     if let Some(t) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
@@ -20,11 +20,7 @@ fn resolve_bridge_token(explicit: Option<&str>) -> String {
             return trimmed.to_string();
         }
     }
-    let p = ai_consent::default_bridge_token_path();
-    std::fs::read_to_string(p)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+    String::new()
 }
 
 #[cfg(windows)]
@@ -88,10 +84,12 @@ pub(crate) fn handle_gui_command(args: &[String], json_mode: bool) -> Result<(),
     if sub.is_empty() || sub == "help" || sub == "-h" || sub == "--help" {
         println!(
             "\
-Real-time Win32 GUI AI Bridge v3 (local Named Pipe + 256-bit CSPRNG token + 5 capability tiers, zero TCP ports):
-  gui launch [--tray] [--demo] [--tier=<audit|light|lab|unrestricted>] [--ttl=<secs>] [--trace]
-                                               Launch SmartBulbLAN.exe --agent-bridge and wait until ready
-  gui ping                                     Check bridge status, AI tier, GDI/USER handles, and open windows
+Real-time Win32 GUI AI Bridge v3 (Zero-File 2FA RAM Code + 5-Attempt Lockout + WDA_EXCLUDEFROMCAPTURE):
+  gui request [--tier=<audit|light|lab|unrestricted>] [--ttl=<secs>]
+                                               Send passive access request to running GUI (human approves via 2FA dialog)
+  gui launch [--demo] [--tier=<audit|light|lab|unrestricted>] [--ttl=<secs>] [--trace]
+                                               Launch SmartBulbLAN.exe and open the human-only 2FA Consent dialog (bridge starts OFF)
+  gui ping --token=<CODE>                      Check bridge status, AI tier, GDI/USER handles, and open windows
   gui inspect [window] [--pixels]              Compact (~1-2 KB) visible-only vector tree + state_hash (+ optional RAM Pixel Oracle)
   gui diff [window]                            Return ONLY UI & bulb state delta since previous inspect/diff
   gui pixel-probe [window] [control_id]        In-RAM GDI Pixel Oracle (mean RGB, ΔE, invisible-control detector, dHash — 0 PNGs)
@@ -105,27 +103,67 @@ Real-time Win32 GUI AI Bridge v3 (local Named Pipe + 256-bit CSPRNG token + 5 ca
   gui show | hide | wait-idle [timeout_ms] | dialog [button_label]
   gui trace [on|off|dump|clear]                Control or dump opt-in Causal Flight Recorder NDJSON
   gui gdi-stats                                Read live process GR_GDIOBJECTS & GR_USEROBJECTS counts
-  gui sim <status | fault <idx> [--latency=<ms>] [--offline] [--drop-acks] [--reject] | push <idx> <dp_json>>"
+  gui sim <status | fault <idx> [--latency=<ms>] [--offline] [--drop-acks] [--reject] | push <idx> <dp_json>>
+
+Note: Supply the 2FA code via `--token=XXXX-XXXX-XXXX` or `SMARTBULB_AI_TOKEN` env var (zero `.tok` files)."
         );
         return Ok(());
     }
 
-    if sub == "launch" {
-        if let Ok(v) = send_agent_bridge_cmd(&json!({ "action": "ping" }), explicit_token.as_deref()) {
-            if v["ok"].as_bool() == Some(true) {
-                if json_mode {
-                    println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-                } else {
-                    println!(
-                        "Agent Bridge already running (tier={}, demo={}, open windows: {:?}).",
-                        v["ai_tier"].as_str().unwrap_or("?"),
-                        v["demo_mode"].as_bool().unwrap_or(false),
-                        v["open_windows"]
-                    );
-                }
-                return Ok(());
-            }
+    if sub == "request" || sub == "request-access" {
+        let req_tier = extract_flag_val(args, "--tier")
+            .or_else(|| extract_flag_val(args, "--ai-tier"))
+            .and_then(|v| AiTier::from_str_name(&v))
+            .unwrap_or(AiTier::LightControl);
+        let req_ttl = extract_flag_val(args, "--ttl")
+            .or_else(|| extract_flag_val(args, "--ai-ttl"))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(900);
+        let delivered = platform::notify_running_gui_ai_request(req_tier as u8, req_ttl);
+        if !delivered {
+            return Err("No running SmartBulbLAN.exe GUI found. Ask the user to start SmartBulbLAN.exe (or run `gui launch [--demo]`).".to_string());
         }
+        let msg = "Passive 2FA authorization request sent to the user's screen. The AI bridge stays OFF until the user accepts the Responsibility Terms, activates a session, and shares the RAM-only 2FA code (`--token=XXXX-XXXX-XXXX`).";
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "status": "awaiting_human_2fa",
+                "suggested_tier": req_tier.code_name(),
+                "suggested_ttl_secs": req_ttl,
+                "message": msg,
+            })).unwrap_or_default());
+        } else {
+            println!("{msg}");
+        }
+        return Ok(());
+    }
+
+    if sub == "launch" {
+        let is_demo = args.iter().skip(2).any(|a| a == "--demo" || a == "--sim");
+        let req_tier = extract_flag_val(args, "--tier")
+            .or_else(|| extract_flag_val(args, "--ai-tier"))
+            .and_then(|v| AiTier::from_str_name(&v))
+            .unwrap_or(AiTier::LightControl);
+        let req_ttl = extract_flag_val(args, "--ttl")
+            .or_else(|| extract_flag_val(args, "--ai-ttl"))
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(900);
+
+        if !is_demo && platform::notify_running_gui_ai_request(req_tier as u8, req_ttl) {
+            let msg = "SmartBulbLAN.exe is already running — sent passive 2FA consent prompt to the user's screen (bridge remains OFF until user approves and shares the 2FA code).";
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&json!({
+                    "ok": true,
+                    "status": "awaiting_human_2fa",
+                    "already_running": true,
+                    "message": msg,
+                })).unwrap_or_default());
+            } else {
+                println!("{msg}");
+            }
+            return Ok(());
+        }
+
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -135,42 +173,31 @@ Real-time Win32 GUI AI Bridge v3 (local Named Pipe + 256-bit CSPRNG token + 5 ca
             return Err(format!("Could not locate {} next to CLI executable.", gui_exe.display()));
         }
         let mut owned_args: Vec<String> = vec!["--agent-bridge".to_string()];
-        if args.iter().skip(2).any(|a| a == "--tray") {
-            owned_args.push("--tray".to_string());
-        }
-        if args.iter().skip(2).any(|a| a == "--demo" || a == "--sim") {
+        if is_demo {
             owned_args.push("--demo".to_string());
         }
         if args.iter().skip(2).any(|a| a == "--trace") {
             owned_args.push("--trace".to_string());
         }
-        if let Some(t) = extract_flag_val(args, "--tier").or_else(|| extract_flag_val(args, "--ai-tier")) {
-            owned_args.push(format!("--ai-tier={t}"));
-        }
-        if let Some(ttl) = extract_flag_val(args, "--ttl").or_else(|| extract_flag_val(args, "--ai-ttl")) {
-            owned_args.push(format!("--ai-ttl={ttl}"));
-        }
+        owned_args.push(format!("--ai-tier={}", req_tier.code_name().to_ascii_lowercase()));
+        owned_args.push(format!("--ai-ttl={req_ttl}"));
         let spawn_refs: Vec<&str> = owned_args.iter().map(String::as_str).collect();
         win32_ui::spawn_detached_windows_exe(&gui_exe, &spawn_refs)?;
-        for _ in 0..40 {
-            thread::sleep(Duration::from_millis(100));
-            if let Ok(v) = send_agent_bridge_cmd(&json!({ "action": "ping" }), explicit_token.as_deref()) {
-                if v["ok"].as_bool() == Some(true) {
-                    if json_mode {
-                        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
-                    } else {
-                        println!(
-                            "Launched SmartBulbLAN.exe --agent-bridge (tier={}, demo={}, open windows: {:?}).",
-                            v["ai_tier"].as_str().unwrap_or("?"),
-                            v["demo_mode"].as_bool().unwrap_or(false),
-                            v["open_windows"]
-                        );
-                    }
-                    return Ok(());
-                }
-            }
+
+        let msg = "Launched SmartBulbLAN.exe with the capture-shielded 2FA Consent dialog. The bridge stays OFF until the user accepts the Responsibility Terms on screen and provides the ephemeral RAM-only 2FA code (`--token=XXXX-XXXX-XXXX`).";
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "status": "awaiting_human_2fa",
+                "demo": is_demo,
+                "suggested_tier": req_tier.code_name(),
+                "suggested_ttl_secs": req_ttl,
+                "message": msg,
+            })).unwrap_or_default());
+        } else {
+            println!("{msg}");
         }
-        return Err("SmartBulbLAN.exe launched, but Agent Bridge did not respond within 4s (check if another non-bridge instance was already open; use `--demo` for isolated lab).".to_string());
+        return Ok(());
     }
 
     let req: Value = match sub.as_str() {

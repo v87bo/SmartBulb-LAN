@@ -130,3 +130,35 @@ pub(super) fn local_timezone_id() -> String {
 }
 
 pub(super) fn notify_running_gui_sync(_refresh_state: bool) {}
+
+extern "C" {
+    fn isatty(fd: i32) -> i32;
+}
+
+pub(super) fn is_interactive_human_tty() -> bool {
+    // SAFETY: POSIX `isatty` takes only an integer file descriptor and never dereferences pointers.
+    unsafe { isatty(0) == 1 && isatty(1) == 1 }
+}
+
+pub(super) fn read_physical_tty_line() -> Result<String, String> {
+    if !is_interactive_human_tty() {
+        return Err(
+            "[ERR_TTY_REQUIRED] Interactive human terminal required (piped/non-TTY input rejected)."
+                .to_string(),
+        );
+    }
+    use std::io::{BufRead, BufReader};
+    let tty = std::fs::File::open("/dev/tty").map_err(|e| {
+        format!("[ERR_TTY_REQUIRED] Cannot open controlling physical terminal /dev/tty: {e}")
+    })?;
+    let mut reader = BufReader::new(tty);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("Failed reading from /dev/tty: {e}"))?;
+    Ok(line.trim().to_string())
+}
+
+pub(super) fn notify_running_gui_ai_request(_suggested_tier: u8, _suggested_ttl_secs: u32) -> bool {
+    false
+}

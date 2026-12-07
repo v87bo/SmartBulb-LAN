@@ -239,7 +239,10 @@ pub const SM_CYSMICON: i32 = 50;
 pub const MAIN_WIN_CLASS_NAME: &str = "SmartBulbLanWinClass";
 pub const WM_APP_EXTERNAL_SYNC: UINT = WM_APP + 6;
 pub const WM_APP_AGENT_CMD: UINT = WM_APP + 7;
+pub const WM_APP_AI_REQUEST: UINT = WM_APP + 14;
 pub const AGENT_BRIDGE_PIPE_NAME: &str = r"\\.\pipe\SmartBulbLAN_AgentBridge";
+pub const WDA_NONE: DWORD = 0x0000_0000;
+pub const WDA_EXCLUDEFROMCAPTURE: DWORD = 0x0000_0011;
 
 pub const PW_CLIENTONLY: UINT = 0x0000_0001;
 pub const PW_RENDERFULLCONTENT: UINT = 0x0000_0002;
@@ -529,6 +532,7 @@ extern "system" {
     ) -> HANDLE;
     pub fn ConnectNamedPipe(hNamedPipe: HANDLE, lpOverlapped: *mut c_void) -> BOOL;
     pub fn DisconnectNamedPipe(hNamedPipe: HANDLE) -> BOOL;
+    pub fn GetNamedPipeClientProcessId(Pipe: HANDLE, ClientProcessId: *mut DWORD) -> BOOL;
     pub fn WaitNamedPipeW(lpNamedPipeName: *const u16, nTimeOut: DWORD) -> BOOL;
     pub fn ReadFile(
         hFile: HANDLE,
@@ -928,6 +932,7 @@ extern "system" {
         lParam: LPARAM,
     ) -> BOOL;
     pub fn GetWindowThreadProcessId(hWnd: HWND, lpdwProcessId: *mut DWORD) -> DWORD;
+    pub fn SetWindowDisplayAffinity(hWnd: HWND, dwAffinity: DWORD) -> BOOL;
 }
 
 /// Enables Per-Monitor DPI Awareness v2 on Windows 10 1703+ with graceful fallback to
@@ -1010,6 +1015,27 @@ pub fn notify_running_gui_sync(refresh_bulb: bool) {
         if !hwnd.is_null() && IsWindow(hwnd) != 0 {
             let _ = PostMessageW(hwnd, WM_APP_EXTERNAL_SYNC, usize::from(refresh_bulb), 0);
         }
+    }
+}
+
+/// Sends a passive, non-authorizing `WM_APP_AI_REQUEST` signal to a running SmartBulb-LAN GUI
+/// (real or `--demo`) so the user can review terms and explicitly authorize AI access via 2FA.
+pub fn notify_running_gui_ai_request(suggested_tier: u8, suggested_ttl_secs: u32) -> bool {
+    unsafe {
+        for cls_name in [MAIN_WIN_CLASS_NAME, "SmartBulbLanDemoWinClass"] {
+            let cls = to_wide(cls_name);
+            let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+            if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+                let _ = PostMessageW(
+                    hwnd,
+                    WM_APP_AI_REQUEST,
+                    suggested_tier as WPARAM,
+                    suggested_ttl_secs as LPARAM,
+                );
+                return true;
+            }
+        }
+        false
     }
 }
 

@@ -484,6 +484,7 @@ pub(super) unsafe fn tray_hide_window(hwnd: HWND, show_hint: bool) -> bool {
         &G_QR_HWND,
         &G_ADV_HWND,
         &G_ABOUT_HWND,
+        &G_AI_AUTH_HWND,
         &G_ROUTES_HWND,
         &G_CLOUD_TOOLS_HWND,
         &G_ENERGY_HWND,

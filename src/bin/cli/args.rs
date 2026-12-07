@@ -78,9 +78,11 @@ Discovery & setup:
   config <ip> <dev_id> <key16> [proto] [auto|lan|qr|dev|ble] [ble_mac]
   export-config <file.json> [--include-secrets | --encrypted [pass]]  Export portable JSON or AES-256-GCM encrypted backup
   import-config <file.json> [--passphrase <pass>]  Import JSON or encrypted backup (re-seals secrets into EnvelopeV1 vault)
-  gui <launch|ping|inspect|diff|pixel-probe|look|click|set-slider|select|type|open|close|trace|gdi-stats|sim> ...
-                                               Real-time Win32 GUI AI Bridge v3 (256-bit token + 5 tiers + --demo lab)
-  mcp [--tier=<audit|light|lab|unrestricted>] [--token=<hex>]
+  gui <request|launch|ping|inspect|diff|pixel-probe|look|click|set-slider|select|type|open|close|trace|gdi-stats|sim> ...
+                                               Real-time Win32 GUI AI Bridge v3 (Zero-File 2FA + 5-attempt lockout)
+  ai-auth [--tier=<audit|light|lab|unrestricted>] [--ttl=<secs>] [--run-mcp]
+                                               Interactive physical-TTY 2FA consent (Windows/Linux/macOS; rejects pipes)
+  mcp [--tier=<audit|light|lab|unrestricted>] [--token=<code_2fa>] [--require-token=<code_2fa>]
                                                Run native Model Context Protocol (MCP) JSON-RPC 2.0 stdio server (0 ports)
   --schema                                     Print compact JSON Schema of all CLI commands & MCP capabilities
   about | version | --version | -v             Show version, program metadata, config path & license info

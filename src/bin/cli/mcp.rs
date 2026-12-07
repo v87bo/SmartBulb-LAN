@@ -8,11 +8,11 @@
 use crate::cmd_gui::send_agent_bridge_cmd;
 use crate::transport::{query_live_status, send_dps_cfg};
 use serde_json::{json, Map, Value};
+use smartbulb_lan::ai_auth::{AiAuthSession, AiTier, VerifyOutcome};
 use smartbulb_lan::config::*;
 use smartbulb_lan::energy::{self, EnergyPeriod};
 use smartbulb_lan::platform;
 use std::io::{self, BufRead, Write};
-use subtle::ConstantTimeEq;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum McpTier {
@@ -509,10 +509,11 @@ fn execute_mcp_tool(
 }
 
 /// Dispatches one JSON-RPC 2.0 MCP message and returns `Some(response)` for requests (or `None` for notifications).
+/// When `auth_session` is `Some(...)`, enforces constant-time 2FA verification + 5-attempt lockout!
 pub(crate) fn handle_mcp_jsonrpc_message(
     msg: &Value,
     tier: McpTier,
-    required_token: Option<&str>,
+    mut auth_session: Option<&mut AiAuthSession>,
     bridge_token: Option<&str>,
 ) -> Option<Value> {
     let id = msg.get("id").cloned();
@@ -538,25 +539,23 @@ pub(crate) fn handle_mcp_jsonrpc_message(
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "instructions": format!(
-                "SmartBulb-LAN MCP stdio server active (tier={}). All secrets are redacted; respect user capability boundaries.",
+                "SmartBulb-LAN MCP stdio server active (tier={}). Zero `.tok` files; 2FA lockout at 5 invalid attempts; all secrets redacted.",
                 tier.name()
             )
         }))),
         "ping" => Some(ok_resp(json!({ "ok": true, "tier": tier.name() }))),
         "tools/list" => Some(ok_resp(json!({ "tools": mcp_tools_list(tier) }))),
         "tools/call" => {
-            if let Some(req_tok) = required_token.filter(|s| !s.is_empty()) {
+            if let Some(ref mut sess) = auth_session {
                 let presented = msg
                     .pointer("/params/_meta/token")
                     .or_else(|| msg.pointer("/params/arguments/_token"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                let a = presented.as_bytes();
-                let b = req_tok.as_bytes();
-                if a.len() != b.len() || a.ct_eq(b).unwrap_u8() == 0 {
+                if let VerifyOutcome::Denied { error_code, message, .. } = sess.verify(presented) {
                     return Some(ok_resp(json!({
                         "isError": true,
-                        "content": [{ "type": "text", "text": "[ERR_AUTH_REQUIRED] Invalid or missing MCP session token." }]
+                        "content": [{ "type": "text", "text": format!("[{error_code}] {message}") }]
                     })));
                 }
             }
@@ -586,11 +585,64 @@ pub(crate) fn handle_mcp_jsonrpc_message(
     }
 }
 
+fn to_ai_tier(t: McpTier) -> AiTier {
+    match t {
+        McpTier::Off => AiTier::Off,
+        McpTier::AuditOnly => AiTier::AuditOnly,
+        McpTier::LightControl => AiTier::LightControl,
+        McpTier::FullLab => AiTier::FullLab,
+        McpTier::Unrestricted => AiTier::Unrestricted,
+    }
+}
+
+pub(crate) fn run_mcp_stdio_loop(
+    tier: McpTier,
+    mut auth_session: Option<AiAuthSession>,
+    bridge_token: Option<String>,
+) -> Result<(), String> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    for line_res in stdin.lock().lines() {
+        let line = match line_res {
+            Ok(l) => l,
+            Err(_) => break,
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let resp_opt = match serde_json::from_str::<Value>(trimmed) {
+            Ok(msg) => handle_mcp_jsonrpc_message(
+                &msg,
+                tier,
+                auth_session.as_mut(),
+                bridge_token.as_deref(),
+            ),
+            Err(e) => Some(json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": { "code": -32700, "message": format!("Parse error: {e}") }
+            })),
+        };
+        if let Some(resp) = resp_opt {
+            let encoded = serde_json::to_string(&resp).unwrap_or_default();
+            if writeln!(out, "{encoded}").is_err() || out.flush().is_err() {
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Runs the blocking newline-delimited JSON-RPC 2.0 MCP server on `stdin`/`stdout`.
 pub(crate) fn run_mcp_stdio_server(args: &[String]) -> Result<(), String> {
     let mut tier = McpTier::AuditOnly; // Safe read-only default unless user explicitly opts into a higher tier!
     let mut required_token: Option<String> = None;
-    let mut bridge_token: Option<String> = None;
+    let mut bridge_token: Option<String> = std::env::var("SMARTBULB_AI_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let mut i = 1;
     while i < args.len() {
@@ -611,39 +663,15 @@ pub(crate) fn run_mcp_stdio_server(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut out = stdout.lock();
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(_) => break,
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let resp_opt = match serde_json::from_str::<Value>(trimmed) {
-            Ok(msg) => handle_mcp_jsonrpc_message(
-                &msg,
-                tier,
-                required_token.as_deref(),
-                bridge_token.as_deref(),
-            ),
-            Err(e) => Some(json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": format!("Parse error: {e}") }
-            })),
-        };
-        if let Some(resp) = resp_opt {
-            let encoded = serde_json::to_string(&resp).unwrap_or_default();
-            if writeln!(out, "{encoded}").is_err() || out.flush().is_err() {
-                break;
-            }
-        }
-    }
-    Ok(())
+    let auth_session = if let Some(req_tok) = required_token.filter(|s| !s.is_empty()) {
+        let mut s = AiAuthSession::new();
+        s.activate_with_explicit_code(to_ai_tier(tier), &req_tok, None)?;
+        Some(s)
+    } else {
+        None
+    };
+
+    run_mcp_stdio_loop(tier, auth_session, bridge_token)
 }
 
 #[cfg(test)]
@@ -689,19 +717,44 @@ mod tests {
             .unwrap()
             .contains("ERR_TIER_DENIED"));
 
-        // 5. Required token enforced in constant time
+        // 5. Required 2FA session enforced in constant time + 5-attempt lockout!
+        let mut sess = AiAuthSession::new();
+        let valid_code = sess.activate(AiTier::AuditOnly, Some(900), true).unwrap();
         let call_list = json!({
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
             "params": { "name": "smartbulb_list_bulbs", "arguments": {} }
         });
-        let bad_tok = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some("secret_tok_256"), None).unwrap();
-        assert_eq!(bad_tok["result"]["isError"], true);
-        assert!(bad_tok["result"]["content"][0]["text"]
+        for attempt in 1..5 {
+            let bad_tok = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+            assert_eq!(bad_tok["result"]["isError"], true);
+            assert!(
+                bad_tok["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("ERR_AUTH_REQUIRED"),
+                "attempt {attempt} expected ERR_AUTH_REQUIRED"
+            );
+        }
+        // 5th bad attempt triggers hard ERR_LOCKED_OUT!
+        let locked = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+        assert!(locked["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("ERR_AUTH_REQUIRED"));
+            .contains("ERR_LOCKED_OUT"));
+        // Even the formerly valid code is now rejected
+        let call_valid_after_lock = json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": { "_meta": { "token": valid_code }, "name": "smartbulb_list_bulbs", "arguments": {} }
+        });
+        let rejected = handle_mcp_jsonrpc_message(&call_valid_after_lock, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+        assert!(rejected["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ERR_BRIDGE_OFF"));
 
         // 6. Schema JSON is compact (< 4 KB)
         let schema_str = serde_json::to_string(&build_cli_schema_json()).unwrap();

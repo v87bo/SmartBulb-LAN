@@ -426,3 +426,55 @@ pub(super) fn local_timezone_id() -> String {
 pub(super) fn notify_running_gui_sync(refresh_state: bool) {
     crate::win32_ui::notify_running_gui_sync(refresh_state);
 }
+
+#[link(name = "kernel32.dll", kind = "raw-dylib", modifiers = "+verbatim")]
+extern "system" {
+    fn GetStdHandle(n_std_handle: u32) -> *mut c_void;
+    fn GetConsoleMode(h_console_handle: *mut c_void, lp_mode: *mut u32) -> i32;
+}
+
+const STD_INPUT_HANDLE: u32 = (-10i32) as u32;
+const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+
+pub(super) fn is_interactive_human_tty() -> bool {
+    // SAFETY: `GetStdHandle` + `GetConsoleMode` succeed ONLY when attached to a real Windows
+    // Console (returns 0 on redirected pipes like `echo y | ...` or non-interactive subprocesses).
+    unsafe {
+        let h_in = GetStdHandle(STD_INPUT_HANDLE);
+        let h_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if h_in.is_null()
+            || h_in == (-1isize) as *mut c_void
+            || h_out.is_null()
+            || h_out == (-1isize) as *mut c_void
+        {
+            return false;
+        }
+        let mut mode_in: u32 = 0;
+        let mut mode_out: u32 = 0;
+        GetConsoleMode(h_in, &mut mode_in) != 0 && GetConsoleMode(h_out, &mut mode_out) != 0
+    }
+}
+
+pub(super) fn read_physical_tty_line() -> Result<String, String> {
+    if !is_interactive_human_tty() {
+        return Err(
+            "[ERR_TTY_REQUIRED] Interactive human console required (piped/non-TTY input rejected)."
+                .to_string(),
+        );
+    }
+    use std::io::{BufRead, BufReader};
+    let conin = std::fs::OpenOptions::new()
+        .read(true)
+        .open("CONIN$")
+        .map_err(|e| format!("[ERR_TTY_REQUIRED] Cannot open physical Windows console CONIN$: {e}"))?;
+    let mut reader = BufReader::new(conin);
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| format!("Failed reading from CONIN$: {e}"))?;
+    Ok(line.trim().to_string())
+}
+
+pub(super) fn notify_running_gui_ai_request(suggested_tier: u8, suggested_ttl_secs: u32) -> bool {
+    crate::win32_ui::notify_running_gui_ai_request(suggested_tier, suggested_ttl_secs)
+}
