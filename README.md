@@ -7,6 +7,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Platform: Windows 10/11 | Cross-OS CLI](https://img.shields.io/badge/Platform-Windows%20GUI%20%7C%20Win%2FLinux%2FmacOS%20CLI-blue.svg)](#download-portable-windows-x64)
 [![Language: Rust 1.88+](https://img.shields.io/badge/Built%20with-Rust%201.88%2B-orange.svg)](#building-from-source)
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors)](https://github.com/sponsors/v87bo)
+[![Ko-fi](https://img.shields.io/badge/Support-Ko--fi-ff5e5b?logo=kofi&logoColor=white)](https://ko-fi.com/v87bo)
 
 **[Ler em Português (PT-BR)](README.pt-BR.md)** · **[Technical Architecture](docs/ARCHITECTURE.md)** · **[Security Policy](SECURITY.md)** · **[Changelog](CHANGELOG.md)**
 
@@ -187,6 +189,17 @@ cargo build --locked --release --bin SmartBulbLAN-CLI
 1. Every Tuya bulb leaves the factory with a unique secret 32-character **`authkey`** burned into flash memory (known only to that chip and Tuya's servers).
 2. During first-time activation (`tuya.device.active`), modern TuyaOS 3.x / v3.5 firmware uses **TLS certificate pinning / TLS-PSK v2** derived from that secret `authkey`, and requires the activation response containing the `Local Key` to be **AES-encrypted and signed with that `authkey`**.
 3. **Recommended offline workflow:** Pair **once** directly from Windows via SmartBulb-LAN (no mobile app needed) → click **`Clear Developer Keys (Offline)`** → reserve the bulb's IP in your router DHCP. As long as you do not factory-reset or unbind the bulb, the `Local Key` **never expires** and LAN control works 100% offline.
+
+---
+
+## Support the Project & Contact
+
+**SmartBulb-LAN** is 100% free, open-source (MIT), and ad-free. If it helped you control your bulbs locally without bloat or cloud lock-in, optional contributions help support ongoing maintenance and hardware testing:
+
+* **GitHub Sponsors:** [github.com/sponsors/v87bo](https://github.com/sponsors/v87bo)
+* **Ko-fi:** [ko-fi.com/v87bo](https://ko-fi.com/v87bo)
+* **Pix (Brazil):** `v87bo@proton.me`
+* **Contact Email:** `v87bo@proton.me` *(for security vulnerabilities, please use [GitHub Security Advisories](https://github.com/v87bo/SmartBulb-LAN/security/advisories/new) or email directly)*
 
 ---
 

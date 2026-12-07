@@ -43,6 +43,7 @@ SmartBulb-LAN is engineered as a **100% local-first, zero-telemetry** native Rus
 
 1. Use GitHub's private vulnerability reporting channel:
    **[Report a Security Advisory](https://github.com/v87bo/SmartBulb-LAN/security/advisories/new)**
+   (or contact the maintainer directly at **`v87bo@proton.me`**).
 2. Include a clear description, reproduction steps, affected version/OS, and potential impact.
 3. **Never include personal secrets** (real LAN/WAN IPs, MAC addresses, Device IDs, `local_key`s, Wi-Fi passwords, or Tuya Cloud keys/tokens).
 

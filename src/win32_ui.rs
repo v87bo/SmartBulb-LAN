@@ -698,8 +698,8 @@ extern "system" {
     ) -> HINSTANCE;
 }
 
-/// V3: Strict allowlist for `shell_open_target`: only official SmartBulb-LAN GitHub HTTPS URLs
-/// or an existing local directory (no UNC paths, no control chars, no executables/schemes).
+/// V3: Strict allowlist for `shell_open_target`: only official SmartBulb-LAN GitHub/Sponsor/Ko-fi
+/// HTTPS URLs or an existing local directory (no UNC paths, no control chars, no executables/schemes).
 pub fn is_safe_shell_open_target(target: &str) -> bool {
     if target.chars().any(|c| c.is_control()) {
         return false;
@@ -710,6 +710,8 @@ pub fn is_safe_shell_open_target(target: &str) -> bool {
     }
     if trimmed == "https://github.com/v87bo/SmartBulb-LAN"
         || trimmed.starts_with("https://github.com/v87bo/SmartBulb-LAN/")
+        || trimmed == "https://github.com/sponsors/v87bo"
+        || trimmed == "https://ko-fi.com/v87bo"
     {
         return !trimmed.contains(' ') && !trimmed.contains('"');
     }
@@ -1189,6 +1191,8 @@ mod tests {
         // V3: ShellExecuteW allowlist blocks command/scheme/foreign-URL injection
         assert!(is_safe_shell_open_target("https://github.com/v87bo/SmartBulb-LAN"));
         assert!(is_safe_shell_open_target("https://github.com/v87bo/SmartBulb-LAN/releases"));
+        assert!(is_safe_shell_open_target("https://github.com/sponsors/v87bo"));
+        assert!(is_safe_shell_open_target("https://ko-fi.com/v87bo"));
         assert!(!is_safe_shell_open_target("https://evil.example.com/phish"));
         assert!(!is_safe_shell_open_target("cmd.exe /c calc"));
         assert!(!is_safe_shell_open_target("powershell:calc"));

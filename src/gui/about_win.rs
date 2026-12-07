@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) const APP_REPO_URL: &str = "https://github.com/v87bo/SmartBulb-LAN";
-pub(super) const APP_RELEASES_URL: &str = "https://github.com/v87bo/SmartBulb-LAN/releases";
+pub(super) const APP_SPONSOR_URL: &str = "https://github.com/sponsors/v87bo";
 
 pub(super) const ID_ABOUT_BTN_DONATE: u16 = 360;
 pub(super) const ID_ABOUT_BTN_GITHUB: u16 = 361;
@@ -96,7 +96,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 add_tooltip(h_tip, hwnd, h_st, "Opt-in Start with Windows via standard Startup\\SmartBulb-LAN.lnk (--tray). Zero Windows Registry writes!");
                 add_tooltip(h_tip, hwnd, h_ai, "Authorize local AI / MCP access via capture-shielded 2FA code (zero disk files, 5-attempt lockout, instant Revoke).");
                 add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
-                add_tooltip(h_tip, hwnd, h_rel, "Open GitHub Releases to check for new portable Windows x64 updates & SHA-256 checksums.");
+                add_tooltip(h_tip, hwnd, h_rel, "Support SmartBulb-LAN: GitHub Sponsors (github.com/sponsors/v87bo), Ko-fi (ko-fi.com/v87bo) or Pix (v87bo@proton.me).");
                 add_tooltip(h_tip, hwnd, h_cfg, "Open the local folder containing smartbulb_config.json in Windows Explorer.");
                 add_tooltip(h_tip, hwnd, h_crd, "Open the Quick Guide with full MIT license & open-source dependency credits.");
             }
@@ -316,7 +316,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                         open_ai_auth_window(hwnd, None, None);
                     }
                     ID_ABOUT_BTN_DONATE if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
-                        shell_open_target(hwnd, APP_RELEASES_URL);
+                        shell_open_target(hwnd, APP_SPONSOR_URL);
                     }
                     ID_ABOUT_BTN_GITHUB if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
                         shell_open_target(hwnd, APP_REPO_URL);
