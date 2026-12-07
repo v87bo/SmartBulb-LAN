@@ -41,9 +41,10 @@ const HELP_TEXT: &str = "\
     schema stays locked even after [Clear Developer Keys] — LAN/BLE will NEVER\r\n\
     overwrite it unless you explicitly switch to [Sync: LAN]/[Sync: BLE] or\r\n\
     change to a different Device ID.\r\n\
-  * Auto-Save & Backup: every field, dropdown, custom color & subwindow saves\r\n\
-    automatically on finish/close (with Windows DPAPI encryption for secrets).\r\n\
-    Use [Export Config] / [Import Config] to back up or migrate settings!\r\n\
+  * Auto-Save, EnvelopeV1 Vault & Backups: every field, dropdown, custom color &\r\n\
+    subwindow saves automatically (sealing secrets in AES-256-GCM + AAD EnvelopeV1\r\n\
+    wrapped by Windows DPAPI). Use [Export Config] / [Import Config] or CLI\r\n\
+    `export-config --encrypted` (PBKDF2-SHA256 600k) to migrate safely across PCs!\r\n\
   * Firmware OTA (in [Cloud / QR Setup]): inspect firmware versions\r\n\
     ([Check Firmware]) or start a confirmed OTA update ([Update Firmware]).\r\n\
   * Smart Brightness: respects current mode — adjusts RGB HSV brightness in\r\n\
@@ -75,16 +76,31 @@ const HELP_TEXT: &str = "\
     (OpenAPI v2.0 / Cloud QR batch: 2s foreground, 5s background, 25s in Tray).\r\n\
   * Energy Monitor & Bulb Info (GUI [Energy & Info] & CLI `energy` / `device-info`):\r\n\
     tracks real-time wattage (hardware `cur_power` DP when available or calibrated LED\r\n\
-    model), Daily (24h) / Weekly (7d) / Monthly (30d) / Yearly (12m) charts, cost in R$\r\n\
-    from your custom R$/kWh tariff, 7-day Cloud history backfill, and full technical\r\n\
-    diagnostics (LAN IP:Port, WAN IP, Device ID, Wi-Fi/BLE MAC, RSSI, Time Zone & FW).\r\n\
-  * Cloud Tools (GUI [Cloud Tools] & CLI): opens a dedicated window with 1-click access\r\n\
-    to Smart Life Tap-to-Run Scenes (`qr-scenes` / `qr-scene-run`), Cloud-Lock LAN-only\r\n\
-    privacy mode (`cloud-lock`), bidirectional Cloud Rename (`bulb-rename --cloud`),\r\n\
-    Offline State Queue via Thing Shadow Desired (`queue-state`), and Forensic Insights\r\n\
-    (`insights`: Wi-Fi RSSI, ON uptime, outages & hidden DPs). CLI commands live-sync a\r\n\
-    running GUI/Tray; `watch` streams real-time changes; `--agent-bridge` enables local\r\n\
-    Named Pipe GUI vision (PNG) & control via `SmartBulbLAN-CLI.exe gui ...`.\r\n\
+    model), Daily (24h) / Weekly (7d) / Monthly (30d) / Yearly (12m) charts, cost in\r\n\
+    your chosen currency ($ / R$ / EUR / GBP) from your kWh tariff, 7-day Cloud history\r\n\
+    backfill (`energy --sync-cloud`), and full technical diagnostics (LAN IP:Port,\r\n\
+    WAN IP, Device ID, Wi-Fi/BLE MAC, RSSI, Time Zone & Firmware).\r\n\
+  * Options, Multi-Language & Productivity (GUI [About / Options] & Keyboard):\r\n\
+    - Live EN / PT-BR interface switching (with OS Auto-Detect; CLI `lang`).\r\n\
+    - In-app shortcuts: F5 (Read/Refresh), F1 (Quick Guide), Ctrl+T (Dark/Light),\r\n\
+      Ctrl+E (Energy & Info), ESC (close dialog or return Screen 2 -> Screen 1).\r\n\
+    - Opt-in Global Hotkeys (default OFF): Ctrl+Alt+L (toggle), Ctrl+Alt+Up/Down.\r\n\
+    - Opt-in Start with Windows (default OFF): creates a standard Startup .lnk -> --tray\r\n\
+      with ZERO Windows Registry writes.\r\n\
+    - 1-Click Copy Redacted Diagnostics (`diag-report`): strips all IPs, MACs, IDs,\r\n\
+      Local Keys & tokens before pasting into GitHub Issues.\r\n\
+  * Cloud Tools, Demo Lab & Zero-File 2FA AI / MCP Access:\r\n\
+    - [Cloud Tools]: Smart Life Tap-to-Run Scenes (`qr-scenes` / `qr-scene-run`),\r\n\
+      Cloud-Lock LAN-only privacy (`cloud-lock`), bidirectional Cloud Rename\r\n\
+      (`bulb-rename --cloud`), Offline State Queue (`queue-state`), and Insights.\r\n\
+    - Virtual Lab (`SmartBulbLAN.exe --demo`): realistic local Tuya v3.5 virtual bulbs\r\n\
+      (zero hardware needed, zero disk writes to your real config).\r\n\
+    - AI Access & MCP (`[AI Access (2FA)...]` in Options, or CLI `ai-auth` / `mcp`):\r\n\
+      OFF by default with ZERO `.tok` files on disk and ZERO bypass for `--demo`.\r\n\
+      Requires explicit human acceptance of responsibility terms, 60-bit Base32 2FA\r\n\
+      code held strictly in RAM (`Zeroizing`), masked by default (`••••-••••-••••`),\r\n\
+      Windows DWM anti-capture shield (`WDA_EXCLUDEFROMCAPTURE`), physical-TTY-only\r\n\
+      CLI (`CONIN$` / `/dev/tty`), 5-attempt automatic lockout, and 5 granular tiers.\r\n\
   * ENTER key works in Brightness, White Temp, Timer, Raw DP, and config fields.\r\n\
   * Sliders preview live while dragging and send cleanly on mouse release.\r\n\
   * [Pair / BLE] provides BLE Scanner, Deep BLE GATT Diagnostics (0x1910),\r\n\
@@ -94,7 +110,8 @@ const HELP_TEXT: &str = "\
 \r\n\
 [4] LICENSE & OPEN-SOURCE CREDITS\r\n\
 ------------------------------------------------------------------------------\r\n\
-  * Copyright (c) 2026 Jaefferson — Licensed under the MIT License (see LICENSE).\r\n\
+  * Copyright (c) 2026 Jaefferson Queiroz — Licensed under the MIT License.\r\n\
+  * Repository: https://github.com/v87bo/SmartBulb-LAN\r\n\
   * Built with pure-Rust open-source crates (MIT / Apache-2.0 / BSD-3-Clause):\r\n\
     RustCrypto (aes, aes-gcm, cbc, md-5, sha2, hmac, p256, zeroize), magic-akari/ecb,\r\n\
     rust-random (getrandom, rand_core), dalek-cryptography/subtle (BSD-3-Clause),\r\n\

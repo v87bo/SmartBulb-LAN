@@ -2682,25 +2682,26 @@ fn main() {
                     "ok": true,
                     "name": "SmartBulb-LAN",
                     "version": env!("CARGO_PKG_VERSION"),
+                    "os": std::env::consts::OS,
                     "arch": std::env::consts::ARCH,
-                    "author": "Jaefferson",
+                    "author": "Jaefferson Queiroz",
                     "ai_assisted": "Antigravity (Google DeepMind)",
                     "license": "MIT",
                     "transports": ["lan", "dev", "qr", "ble"],
                     "config_path": config_path().display().to_string(),
-                    "repository": "https://github.com/Jaefferson/smartbulb-lan",
-                    "donate_url": "https://github.com/sponsors/Jaefferson",
+                    "repository": "https://github.com/v87bo/SmartBulb-LAN",
+                    "releases": "https://github.com/v87bo/SmartBulb-LAN/releases",
                 });
                 println!("{}", serde_json::to_string_pretty(&payload).unwrap_or_default());
             } else {
-                println!("SmartBulb-LAN v{} (Windows {} — Native Rust)", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
-                println!("Author & Maintainer : Jaefferson");
+                println!("SmartBulb-LAN v{} ({} {} — Native Rust)", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+                println!("Author & Maintainer : Jaefferson Queiroz");
                 println!("AI-Assisted Dev     : Antigravity (Google DeepMind)");
-                println!("License             : MIT (Copyright (c) 2026 Jaefferson)");
+                println!("License             : MIT (Copyright (c) 2026 Jaefferson Queiroz)");
                 println!("Transports          : Local LAN (v3.3-v3.5) | BYOK Tuya Dev (TLS 1.3/1.2) | BYOC QR | BLE GATT");
                 println!("Config Path         : {}", config_path().display());
-                println!("Repository          : https://github.com/Jaefferson/smartbulb-lan");
-                println!("Support / Donate    : https://github.com/sponsors/Jaefferson (100% optional — software is free forever)");
+                println!("Repository          : https://github.com/v87bo/SmartBulb-LAN");
+                println!("Releases            : https://github.com/v87bo/SmartBulb-LAN/releases");
             }
             Ok(())
         }

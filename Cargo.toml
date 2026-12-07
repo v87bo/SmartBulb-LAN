@@ -3,10 +3,10 @@ name = "smartbulb-lan"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"
-authors = ["Jaefferson"]
+authors = ["Jaefferson Queiroz"]
 license = "MIT"
-repository = "https://github.com/Jaefferson/smartbulb-lan"
-description = "Native Windows Rust controller for Tuya-compatible Wi-Fi & BLE smart bulbs — fast local LAN (v3.3/3.4/3.5), official BYOK Cloud OpenAPI, and Bluetooth LE GATT."
+repository = "https://github.com/v87bo/SmartBulb-LAN"
+description = "Native Windows Rust GUI & cross-platform CLI controller for Tuya-compatible Wi-Fi & BLE smart bulbs — low-latency local LAN (v3.3/3.4/3.5), official BYOK Cloud OpenAPI, WinRT BLE GATT, EnvelopeV1 vault, and zero-file 2FA AI/MCP."
 keywords = ["smart-bulb", "tuya", "iot", "lan", "windows"]
 categories = ["hardware-support", "command-line-utilities", "gui"]
 

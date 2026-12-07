@@ -1,6 +1,6 @@
 # Third-Party Notices & Open-Source Licenses
 
-**SmartBulb-LAN** is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 Jaefferson).
+**SmartBulb-LAN** is licensed under the [MIT License](LICENSE) (Copyright (c) 2026 Jaefferson Queiroz).
 
 This project compiles and links third-party open-source Rust crates (x86_64-pc-windows-msvc target) and implements public IoT/cryptographic protocol specifications. All third-party crates listed below are permissively licensed (MIT, Apache-2.0, BSD-3-Clause, Unlicense, or Unicode-3.0 for compile-time proc-macros). When distributing compiled Windows binaries (SmartBulbLAN.exe / SmartBulbLAN-CLI.exe), include this file alongside LICENSE.
 

@@ -10,6 +10,8 @@ smartbulb_backup.json
 smartbulb_full.json
 smartbulb_*.json
 ui_audit_report.json
+ui_audit_*.json
+SHA256SUMS.txt
 *.tmp
 *.log
 *.log.old

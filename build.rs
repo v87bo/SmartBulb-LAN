@@ -627,11 +627,11 @@ fn build_version_info(pkg_ver: &str, file_desc: &str, internal_name: &str, orig_
     push_u32(&mut ffi, 0);
 
     let strings = vec![
-        build_ver_string("CompanyName", "Jaefferson (Open-Source MIT)"),
+        build_ver_string("CompanyName", "Jaefferson Queiroz (Open-Source MIT)"),
         build_ver_string("FileDescription", file_desc),
         build_ver_string("FileVersion", &ver_dotted),
         build_ver_string("InternalName", internal_name),
-        build_ver_string("LegalCopyright", "Copyright (c) 2026 Jaefferson (MIT License)"),
+        build_ver_string("LegalCopyright", "Copyright (c) 2026 Jaefferson Queiroz (MIT License)"),
         build_ver_string("OriginalFilename", orig_filename),
         build_ver_string("ProductName", "SmartBulb-LAN"),
         build_ver_string("ProductVersion", pkg_ver),
@@ -653,7 +653,7 @@ fn build_gui_manifest(pkg_ver: &str) -> Vec<u8> {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="{maj}.{min}.{pat}.{bld}" processorArchitecture="*" name="Jaefferson.SmartBulbLAN" type="win32"/>
+  <assemblyIdentity version="{maj}.{min}.{pat}.{bld}" processorArchitecture="*" name="v87bo.SmartBulbLAN" type="win32"/>
   <description>SmartBulb-LAN Native Windows Controller</description>
   <dependency>
     <dependentAssembly>

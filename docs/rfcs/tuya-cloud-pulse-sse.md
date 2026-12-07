@@ -1,7 +1,8 @@
 # SmartBulb Cloud Pulse — Open Proposal: Replacing Legacy `TCP:8883 MQTT 3.1.1` & Heavy Pulsar SDKs with Single-Port `HTTP/2 SSE + Last-Event-ID` on Port `443`
 
-> **Status:** Open Architectural Proposal & Working Reference Client (implemented in `SmartBulb-LAN` `src/http.rs` + `src/cloud_push.rs`).
+> **Status:** Open Architectural Proposal & Working Reference Client (implemented in `SmartBulb-LAN` [src/http.rs](../../src/http.rs) + [src/cloud_push.rs](../../src/cloud_push.rs)).
 > **Target Audience:** Tuya IoT Platform / Smart Life SDK engineers, smart-home client authors, and open IoT standards contributors.
+> **Follow-up RFC:** See [Tuya OmniPulse v2](tuya-omnipulse-v2.md) for the subsequent 500M-device scale evolution.
 
 ---
 
@@ -65,7 +66,7 @@ data: {"devId":"eb002","t":1795663315954}
 
 ## 3. How `SmartBulb-LAN` Achieves Near-Instant Zero-MQTT Cloud Sync *Today*
 
-While waiting for Tuya to adopt native port-443 HTTP/2 SSE, `SmartBulb-LAN` implements the full **3-Tier Cloud Pulse Engine** in pure zero-crate Rust ([src/http.rs](../src/http.rs), [src/cloud_push.rs](../src/cloud_push.rs), [src/gui/live_sync.rs](../src/gui/live_sync.rs)):
+While waiting for Tuya to adopt native port-443 HTTP/2 SSE, `SmartBulb-LAN` implements the full **3-Tier Cloud Pulse Engine** in pure zero-crate Rust ([src/http.rs](../../src/http.rs), [src/cloud_push.rs](../../src/cloud_push.rs), [src/gui/live_sync.rs](../../src/gui/live_sync.rs)):
 
 1. **Tier 1A — Native WinHTTP WebSocket Push (`wss://mqe.<region>:8285`):** Speaks Tuya Developer's Apache Pulsar WebSocket v2 directly via Windows `winhttp.dll` (`WinHttpWebSocketCompleteUpgrade`) with AES-128-ECB & AES-128-GCM decryption — delivering **~100–250 ms** cloud push with **zero MQTT, zero OpenSSL, and zero Pulsar SDK**.
 2. **Tier 1B — Working Open HTTP/2 SSE Reference Client (`cloud_sse_url`):** Ready today via `SmartBulbLAN-CLI cloud-pulse --sse https://...` for any compatible HTTPS port-443 SSE relay or future official Tuya SSE endpoint, with full incremental `SseFrameParser` and `Last-Event-ID` resume.

@@ -1,0 +1,64 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in SmartBulb-LAN (GUI or CLI)
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **PRIVACY WARNING — DO NOT PASTE SECRETS!**
+        > **NEVER** paste your `smartbulb_config.json`, `local_key`, Tuya `Access Secret`, QR tokens, Wi-Fi SSID/password, Device ID, MAC address, or WAN/LAN IPs here!
+        > Use **`Options & About -> Copy Redacted Diagnostics`** in the GUI (or run `SmartBulbLAN-CLI diag-report`) to generate a safe, automatically redacted summary.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen instead.
+      placeholder: Describe the issue clearly...
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Exact steps (GUI clicks or CLI commands) to trigger the issue.
+      placeholder: |
+        1. Open SmartBulbLAN.exe (or run SmartBulbLAN-CLI.exe ...)
+        2. Click '...'
+        3. Observe '...'
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component / Transport
+      options:
+        - Windows GUI (SmartBulbLAN.exe)
+        - CLI (SmartBulbLAN-CLI.exe)
+        - Local LAN (v3.3 / v3.4 / v3.5)
+        - Cloud OpenAPI (BYOK Tuya Dev)
+        - Cloud QR (BYOC)
+        - Bluetooth LE / AP Provisioning
+        - Energy Monitor / Cloud Tools
+        - AI Access (2FA) / MCP Server
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Redacted Diagnostics (Optional)
+      description: Paste output from `Copy Redacted Diagnostics` or `SmartBulbLAN-CLI diag-report`. Double-check that zero keys, tokens, IDs, MACs, or IPs are included.
+      render: markdown
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy & Security Checklist
+      options:
+        - label: I confirm this report contains NO `local_key`, Cloud secrets/tokens, Wi-Fi passwords, Device IDs, MAC addresses, or private IPs.
+          required: true

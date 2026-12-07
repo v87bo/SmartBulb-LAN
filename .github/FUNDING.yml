@@ -1,6 +1,6 @@
 # Optional funding / donation links displayed by GitHub's "Sponsor" button.
-# Customize or uncomment additional platforms (Ko-fi, Buy Me a Coffee, Pix/custom link) before publishing.
-github: [Jaefferson]
+# Deferred for a future release once GitHub Sponsors is activated on v87bo.
+# github: [v87bo]
 # ko_fi: your_kofi_handle
 # buy_me_a_coffee: your_bmac_handle
 # custom: ["https://example.com/donate"]

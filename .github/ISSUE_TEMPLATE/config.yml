@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/v87bo/SmartBulb-LAN/security/advisories/new
+    about: Privately report security issues instead of opening a public issue.
+  - name: Documentation & Architecture
+    url: https://github.com/v87bo/SmartBulb-LAN/blob/main/docs/README.md
+    about: Browse architecture guides, protocol notes, and RFCs before opening a ticket.
