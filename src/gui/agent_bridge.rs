@@ -299,7 +299,22 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                                     format!("pid={client_pid} tier={} action={action}", tier.code_name()),
                                 );
                                 if let Err((code, msg)) = ai_consent::authorize_action(tier, &action, None, win_name) {
-                                    json!({ "ok": false, "error_code": code, "error": msg, "ai_tier": tier.code_name() })
+                                    match ai_consent::governor_record_external_denial(code, msg) {
+                                        ai_consent::GuardDecision::AutoRevoke { error_code, message } => {
+                                            should_stop_after_reply = true;
+                                            let hw = hwnd_raw as HWND;
+                                            if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                                unsafe {
+                                                    let _ = PostMessageW(hw, WM_APP_AI_REVOKED, 2, 0);
+                                                }
+                                            }
+                                            json!({ "ok": false, "error_code": error_code, "error": message, "auto_revoked": true, "ai_tier": tier.code_name() })
+                                        }
+                                        ai_consent::GuardDecision::Deny { error_code, message, .. } => {
+                                            json!({ "ok": false, "error_code": error_code, "error": message, "ai_tier": tier.code_name() })
+                                        }
+                                        _ => json!({ "ok": false, "error_code": code, "ai_tier": tier.code_name() }),
+                                    }
                                 } else if action == "wait_idle" {
                                     let timeout_ms = v["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 60_000);
                                     handle_wait_idle(hwnd_raw, timeout_ms)
@@ -310,12 +325,53 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                                         && matches!(action.as_str(), "click" | "click_xy" | "set_slider" | "select" | "type");
                                     let wait_ms = v["timeout_ms"].as_u64().unwrap_or(6_000).clamp(100, 30_000);
                                     let mut r = dispatch_to_ui_thread(hwnd_raw, v.clone(), tier);
-                                    if want_wait && r["ok"].as_bool() == Some(true) {
+                                    if r["auto_revoked"].as_bool() == Some(true)
+                                        || r["error_code"].as_str() == Some("ERR_AI_RUNAWAY_REVOKED")
+                                    {
+                                        should_stop_after_reply = true;
+                                        let hw = hwnd_raw as HWND;
+                                        if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                            unsafe {
+                                                let _ = PostMessageW(hw, WM_APP_AI_REVOKED, 2, 0);
+                                            }
+                                        }
+                                    } else if r["ok"].as_bool() == Some(false) {
+                                        let already_counted_by_guard = matches!(
+                                            r["error_code"].as_str(),
+                                            Some(
+                                                "ERR_HW_RATE_LIMIT"
+                                                    | "ERR_CLOUD_QUOTA_GUARD"
+                                                    | "ERR_CLOUD_CIRCUIT_OPEN"
+                                                    | "ERR_AI_CLOUD_DISABLED"
+                                                    | "ERR_DISCOVERY_COOLDOWN"
+                                                    | "ERR_UNSAFE_RAW_DP"
+                                                    | "ERR_SESSION_BUDGET"
+                                                    | "ERR_SESSION_RATE_LIMIT"
+                                                    | "ERR_TIER_DENIED"
+                                                    | "ERR_HUMAN_ONLY"
+                                            )
+                                        );
+                                        if !already_counted_by_guard {
+                                            if let Some((rc, rm)) = ai_consent::governor_record_exec_error() {
+                                                should_stop_after_reply = true;
+                                                let hw = hwnd_raw as HWND;
+                                                if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                                    unsafe {
+                                                        let _ = PostMessageW(hw, WM_APP_AI_REVOKED, 2, 0);
+                                                    }
+                                                }
+                                                r = json!({ "ok": false, "error_code": rc, "error": rm, "auto_revoked": true });
+                                            }
+                                        }
+                                    } else if r["ok"].as_bool() == Some(true) {
+                                        ai_consent::governor_record_exec_success();
+                                    }
+                                    if want_wait && r["ok"].as_bool() == Some(true) && r["deduplicated"].as_bool() != Some(true) {
                                         thread::sleep(Duration::from_millis(40));
                                         let idle = handle_wait_idle(hwnd_raw, wait_ms);
                                         let post = dispatch_to_ui_thread(
                                             hwnd_raw,
-                                            json!({ "action": "inspect", "window": win_name }),
+                                            json!({ "action": "inspect", "window": win_name, "_internal": true }),
                                             tier,
                                         );
                                         r["waited_idle"] = Value::Bool(idle["ok"].as_bool() == Some(true));
@@ -471,7 +527,7 @@ unsafe fn read_window_text_timeout(hwnd: HWND) -> String {
 fn handle_wait_idle(hwnd_raw: usize, timeout_ms: u64) -> Value {
     let t0 = Instant::now();
     loop {
-        let snap = dispatch_to_ui_thread(hwnd_raw, json!({ "action": "ping" }), AiTier::AuditOnly);
+        let snap = dispatch_to_ui_thread(hwnd_raw, json!({ "action": "ping", "_internal": true }), AiTier::AuditOnly);
         if snap["ok"].as_bool() != Some(true) {
             return snap;
         }
@@ -808,6 +864,170 @@ unsafe fn log_agent_activity(msg: String) {
     }
 }
 
+unsafe fn log_guard_activity(msg: String) {
+    let upd = UI.with(|cell| {
+        cell.borrow_mut()
+            .as_mut()
+            .map(|st| st.push_log(format!("[AI-GUARD] {msg}")))
+    });
+    if let Some((hl, txt)) = upd {
+        sync_log_control(hl, &txt);
+    }
+}
+
+/// Evaluates an AI GUI interaction against the Safety Governor (G1–G5).
+/// Returns `Ok(None)` to proceed, `Ok(Some(reply))` if deduplicated as a safe no-op,
+/// or `Err(reply)` if denied or auto-revoked.
+unsafe fn evaluate_gui_control_guard(ctrl_id: u16, extra_fp: Option<&str>) -> Result<Option<AgentReply>, AgentReply> {
+    let demo_mode = G_DEMO_MODE.load(Ordering::Relaxed);
+    let (bulb_key, active_transport, bulb_power, prof, h_raw_id, h_raw_val) = UI.with(|c| {
+        c.borrow()
+            .as_ref()
+            .map(|s| {
+                let key = if !s.cfg.device_id.trim().is_empty() {
+                    s.cfg.device_id.clone()
+                } else {
+                    s.cfg.device_name.clone()
+                };
+                (
+                    key,
+                    s.cfg.transport.clone(),
+                    s.bulb.power,
+                    s.effective_detail_profile(),
+                    s.h_raw_id,
+                    s.h_raw_val,
+                )
+            })
+            .unwrap_or_else(|| (
+                "_active".to_string(),
+                "lan".to_string(),
+                false,
+                DeviceProfile::default(),
+                0,
+                0,
+            ))
+    });
+    let active_route_is_cloud = !demo_mode && matches!(active_transport.as_str(), "qr" | "dev");
+
+    // G3: Strict Raw DP allowlist & payload validator when clicking [Send DP]
+    if ctrl_id == ID_BTN_SEND_RAW && h_raw_id != 0 && h_raw_val != 0 {
+        let raw_id = read_edit_string(h_raw_id as HWND);
+        let raw_val = read_edit_string(h_raw_val as HWND);
+        let parsed = parse_raw_dp_value(raw_val.trim());
+        if let Err((code, msg)) = crate::ai_guard::validate_ai_raw_dp(&raw_id, &parsed, Some(&prof)) {
+            let dec = ai_consent::governor_record_external_denial(code, msg);
+            return Err(guard_decision_to_reply(dec, Some(ctrl_id)));
+        }
+    }
+
+    let decision = if let Some((op_name, uses_cloud)) = ai_consent::heavy_discovery_ctrl_info(ctrl_id) {
+        ai_consent::governor_check(ai_consent::GuardOp::HeavyDiscovery {
+            op_name,
+            uses_cloud: uses_cloud && !demo_mode,
+        })
+    } else if ai_consent::is_cloud_only_ctrl_id(ctrl_id) {
+        ai_consent::governor_check(ai_consent::GuardOp::CloudCall {
+            op_name: button_style(ctrl_id).1,
+        })
+    } else if ai_consent::is_power_ctrl_id(ctrl_id) {
+        let fp_owned = match ctrl_id {
+            ID_BTN_POWER_ON => {
+                if bulb_power {
+                    ai_consent::governor_seed_fingerprint(&bulb_key, "power:true");
+                }
+                Some("power:true".to_string())
+            }
+            ID_BTN_POWER_OFF => {
+                if !bulb_power {
+                    ai_consent::governor_seed_fingerprint(&bulb_key, "power:false");
+                }
+                Some("power:false".to_string())
+            }
+            _ => extra_fp.map(str::to_string),
+        };
+        ai_consent::governor_check(ai_consent::GuardOp::PowerToggle {
+            bulb_key: &bulb_key,
+            fingerprint: fp_owned.as_deref(),
+            uses_cloud: active_route_is_cloud,
+        })
+    } else if ai_consent::is_hw_write_ctrl_id(ctrl_id) {
+        let fp = extra_fp.map(str::to_string).or_else(|| {
+            if ctrl_id == ID_BTN_SEND_RAW {
+                None
+            } else {
+                Some(format!("btn:{ctrl_id}"))
+            }
+        });
+        ai_consent::governor_check(ai_consent::GuardOp::HardwareWrite {
+            bulb_key: &bulb_key,
+            fingerprint: fp.as_deref(),
+            uses_cloud: active_route_is_cloud,
+        })
+    } else if matches!(ctrl_id, ID_BTN_QUERY | ID_HOME_BTN_REFRESH_ALL | ID_FLY_BTN_READ) && active_route_is_cloud {
+        ai_consent::governor_check(ai_consent::GuardOp::CloudCall {
+            op_name: "query_cloud_status",
+        })
+    } else {
+        ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+    };
+
+    match decision {
+        ai_consent::GuardDecision::Allow => Ok(None),
+        ai_consent::GuardDecision::NoOpDeduplicated { message } => {
+            log_guard_activity(message.clone());
+            Ok(Some(AgentReply {
+                json: json!({
+                    "ok": true,
+                    "deduplicated": true,
+                    "control_id": ctrl_id,
+                    "message": message,
+                }),
+                pending_png: None,
+            }))
+        }
+        other => Err(guard_decision_to_reply(other, Some(ctrl_id))),
+    }
+}
+
+unsafe fn guard_decision_to_reply(dec: ai_consent::GuardDecision, ctrl_id: Option<u16>) -> AgentReply {
+    match dec {
+        ai_consent::GuardDecision::AutoRevoke { error_code, message } => {
+            log_guard_activity(message.clone());
+            AgentReply {
+                json: json!({
+                    "ok": false,
+                    "error_code": error_code,
+                    "error": message,
+                    "auto_revoked": true,
+                    "control_id": ctrl_id,
+                }),
+                pending_png: None,
+            }
+        }
+        ai_consent::GuardDecision::Deny {
+            error_code,
+            message,
+            retry_after_ms,
+        } => {
+            log_guard_activity(format!("Blocked ({error_code}): {message}"));
+            AgentReply {
+                json: json!({
+                    "ok": false,
+                    "error_code": error_code,
+                    "error": message,
+                    "retry_after_ms": retry_after_ms,
+                    "control_id": ctrl_id,
+                }),
+                pending_png: None,
+            }
+        }
+        _ => AgentReply {
+            json: json!({ "ok": true }),
+            pending_png: None,
+        },
+    }
+}
+
 fn short_class_code(cls: &str) -> &'static str {
     if cls.eq_ignore_ascii_case("Button") {
         "btn"
@@ -901,7 +1121,19 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
     let reply = |json: Value| AgentReply { json, pending_png: None };
     let action = req["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
     let win_name = req["window"].as_str().unwrap_or("main");
+    let is_internal = req["_internal"].as_bool().unwrap_or(false);
     let _tr = crate::trace::TraceGuard::start(0, 0, "ai.bridge", format!("bridge_{action}"));
+
+    // Count non-internal read/navigation/meta commands toward G4 session budget (actions that
+    // carry a specific control ID enforce G1–G5 per control inside their own branches below).
+    let needs_top_budget = !is_internal
+        && !matches!(action.as_str(), "click" | "click_xy" | "set_slider" | "select" | "type");
+    if needs_top_budget {
+        match ai_consent::governor_check(ai_consent::GuardOp::ReadOnly) {
+            ai_consent::GuardDecision::Allow | ai_consent::GuardDecision::NoOpDeduplicated { .. } => {}
+            other => return guard_decision_to_reply(other, None),
+        }
+    }
 
     match action.as_str() {
         "ping" => {
@@ -911,6 +1143,7 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     .map(|s| (s.busy, s.busy_text.clone(), s.scale_pct))
                     .unwrap_or((false, String::new(), 100))
             });
+            let gsnap = ai_consent::governor_snapshot();
             let proc_h = GetCurrentProcess();
             reply(json!({
                 "ok": true,
@@ -918,7 +1151,21 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                 "schema_version": 3,
                 "version": env!("CARGO_PKG_VERSION"),
                 "ai_tier": tier.code_name(),
+                "allow_cloud": gsnap.allow_cloud,
                 "ttl_remaining_s": ai_consent::remaining_ttl_secs(),
+                "safety_governor": {
+                    "commands_session": gsnap.commands_session,
+                    "commands_session_max": gsnap.commands_session_max,
+                    "hw_writes_hour": gsnap.hw_writes_hour,
+                    "hw_writes_hour_max": gsnap.hw_writes_hour_max,
+                    "power_toggles_hour": gsnap.power_toggles_hour,
+                    "power_toggles_hour_max": gsnap.power_toggles_hour_max,
+                    "cloud_calls_session": gsnap.cloud_calls_session,
+                    "cloud_calls_session_max": gsnap.cloud_calls_session_max,
+                    "blocked_total": gsnap.blocked_total,
+                    "dedup_saved_total": gsnap.dedup_saved_total,
+                    "cloud_circuit_open_secs": gsnap.cloud_circuit_open_secs,
+                },
                 "demo_mode": G_DEMO_MODE.load(Ordering::Relaxed),
                 "trace_enabled": crate::trace::is_tracing_enabled(),
                 "main_visible": IsWindowVisible(main_hwnd) != 0,
@@ -1443,7 +1690,8 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     }));
                 };
                 if let Err((code, msg)) = ai_consent::authorize_action(tier, "click_xy", Some(ctrl.id), canon) {
-                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                    let dec = ai_consent::governor_record_external_denial(code, msg);
+                    return guard_decision_to_reply(dec, Some(ctrl.id));
                 }
                 if !ctrl.enabled {
                     return reply(json!({
@@ -1455,6 +1703,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     }));
                 }
                 if ctrl.class.eq_ignore_ascii_case("Button") {
+                    match evaluate_gui_control_guard(ctrl.id, None) {
+                        Ok(Some(dedup_reply)) => return dedup_reply,
+                        Err(blocked_reply) => return blocked_reply,
+                        Ok(None) => {}
+                    }
                     let wp = ((BN_CLICKED as WPARAM) << 16) | (ctrl.id as WPARAM);
                     log_agent_activity(format!("Clicked '{}' at ({x}, {y}) in '{canon}'.", ctrl.name));
                     let _ = PostMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
@@ -1468,6 +1721,34 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     let frac = ((x - ctrl.rect[0]) as f32 / w as f32).clamp(0.0, 1.0);
                     let (min_v, max_v) = if ctrl.id == ID_SLIDER_BRIGHT { (1, 100) } else { (0, 100) };
                     let val = (min_v as f32 + frac * (max_v - min_v) as f32).round() as i32;
+                    if !preview_only {
+                        let fp = format!("slider:{}:{val}", ctrl.id);
+                        let (bulb_key, uses_cloud) = UI.with(|c| {
+                            c.borrow()
+                                .as_ref()
+                                .map(|s| {
+                                    let key = if !s.cfg.device_id.trim().is_empty() { s.cfg.device_id.clone() } else { s.cfg.device_name.clone() };
+                                    (key, !G_DEMO_MODE.load(Ordering::Relaxed) && matches!(s.cfg.transport.as_str(), "qr" | "dev"))
+                                })
+                                .unwrap_or_else(|| ("_active".to_string(), false))
+                        });
+                        match ai_consent::governor_check(ai_consent::GuardOp::HardwareWrite {
+                            bulb_key: &bulb_key,
+                            fingerprint: Some(&fp),
+                            uses_cloud,
+                        }) {
+                            ai_consent::GuardDecision::Allow => {}
+                            ai_consent::GuardDecision::NoOpDeduplicated { message } => {
+                                log_guard_activity(message.clone());
+                                return reply(json!({ "ok": true, "deduplicated": true, "slider": ctrl.name, "value": val, "message": message }));
+                            }
+                            other => return guard_decision_to_reply(other, Some(ctrl.id)),
+                        }
+                    } else if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                        ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+                    {
+                        return guard_decision_to_reply(other, Some(ctrl.id));
+                    }
                     SendMessageW(ctrl.hwnd, TBM_SETPOS, 1, val as LPARAM);
                     SendMessageW(hw, WM_HSCROLL, TB_THUMBTRACK as WPARAM, ctrl.hwnd as LPARAM);
                     if !preview_only {
@@ -1482,6 +1763,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                         "applied": !preview_only,
                     }))
                 } else {
+                    if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                        ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+                    {
+                        return guard_decision_to_reply(other, Some(ctrl.id));
+                    }
                     SetFocus(ctrl.hwnd);
                     reply(json!({
                         "ok": true,
@@ -1539,7 +1825,8 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     }));
                 };
                 if let Err((code, msg)) = ai_consent::authorize_action(tier, "click", Some(ctrl.id), canon) {
-                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                    let dec = ai_consent::governor_record_external_denial(code, msg);
+                    return guard_decision_to_reply(dec, Some(ctrl.id));
                 }
                 if !ctrl.enabled {
                     return reply(json!({
@@ -1548,6 +1835,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                         "window": canon,
                         "error": format!("Button '{}' (id={}) is disabled.", ctrl.name, ctrl.id),
                     }));
+                }
+                match evaluate_gui_control_guard(ctrl.id, None) {
+                    Ok(Some(dedup_reply)) => return dedup_reply,
+                    Err(blocked_reply) => return blocked_reply,
+                    Ok(None) => {}
                 }
                 let cx = (ctrl.rect[0] + ctrl.rect[2]) / 2;
                 let cy = (ctrl.rect[1] + ctrl.rect[3]) / 2;
@@ -1583,6 +1875,34 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
             if shw.is_null() || IsWindowEnabled(shw) == 0 {
                 return reply(json!({ "ok": false, "error": format!("{label} slider is disabled for this bulb profile.") }));
             }
+            if apply {
+                let fp = format!("slider:{which}:{val}");
+                let (bulb_key, uses_cloud) = UI.with(|c| {
+                    c.borrow()
+                        .as_ref()
+                        .map(|s| {
+                            let key = if !s.cfg.device_id.trim().is_empty() { s.cfg.device_id.clone() } else { s.cfg.device_name.clone() };
+                            (key, !G_DEMO_MODE.load(Ordering::Relaxed) && matches!(s.cfg.transport.as_str(), "qr" | "dev"))
+                        })
+                        .unwrap_or_else(|| ("_active".to_string(), false))
+                });
+                match ai_consent::governor_check(ai_consent::GuardOp::HardwareWrite {
+                    bulb_key: &bulb_key,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                }) {
+                    ai_consent::GuardDecision::Allow => {}
+                    ai_consent::GuardDecision::NoOpDeduplicated { message } => {
+                        log_guard_activity(message.clone());
+                        return reply(json!({ "ok": true, "deduplicated": true, "slider": label, "value": val, "message": message }));
+                    }
+                    other => return guard_decision_to_reply(other, None),
+                }
+            } else if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+            {
+                return guard_decision_to_reply(other, None);
+            }
             SendMessageW(shw, TBM_SETPOS, 1, val as LPARAM);
             SendMessageW(main_hwnd, WM_HSCROLL, TB_THUMBTRACK as WPARAM, shw as LPARAM);
             if apply {
@@ -1612,7 +1932,8 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     return reply(json!({ "ok": false, "error_code": "ERR_CONTROL_NOT_FOUND", "error": format!("ComboBox '{target}' not found in '{canon}'.") }));
                 };
                 if let Err((code, msg)) = ai_consent::authorize_action(tier, "select", Some(ctrl.id), canon) {
-                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                    let dec = ai_consent::governor_record_external_denial(code, msg);
+                    return guard_decision_to_reply(dec, Some(ctrl.id));
                 }
                 if !ctrl.enabled {
                     return reply(json!({ "ok": false, "error": format!("ComboBox '{}' is disabled.", ctrl.name) }));
@@ -1631,6 +1952,19 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                 let Some(idx) = chosen_idx else {
                     return reply(json!({ "ok": false, "error": format!("Option '{val_str}' not found in ComboBox '{}' ({count} items).", ctrl.name) }));
                 };
+                // G5: Prevent AI from silently switching Via/Sync to Cloud QR (2) or Tuya Dev (3) when allow_cloud == false
+                if matches!(ctrl.id, ID_COMBO_VIA | ID_COMBO_SYNC) && matches!(idx, 2 | 3) && !G_DEMO_MODE.load(Ordering::Relaxed) {
+                    match ai_consent::governor_check(ai_consent::GuardOp::CloudCall {
+                        op_name: "select_cloud_transport",
+                    }) {
+                        ai_consent::GuardDecision::Allow | ai_consent::GuardDecision::NoOpDeduplicated { .. } => {}
+                        other => return guard_decision_to_reply(other, Some(ctrl.id)),
+                    }
+                } else if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                    ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+                {
+                    return guard_decision_to_reply(other, Some(ctrl.id));
+                }
                 SendMessageW(ctrl.hwnd, CB_SETCURSEL, idx, 0);
                 let wp = ((CBN_SELCHANGE as WPARAM) << 16) | (ctrl.id as WPARAM);
                 SendMessageW(hw, WM_COMMAND, wp, ctrl.hwnd as LPARAM);
@@ -1665,13 +1999,43 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                     return reply(json!({ "ok": false, "error_code": "ERR_CONTROL_NOT_FOUND", "error": format!("Edit field '{target}' not found in '{canon}'.") }));
                 };
                 if let Err((code, msg)) = ai_consent::authorize_action(tier, "type", Some(ctrl.id), canon) {
-                    return reply(json!({ "ok": false, "error_code": code, "error": msg, "control_id": ctrl.id }));
+                    let dec = ai_consent::governor_record_external_denial(code, msg);
+                    return guard_decision_to_reply(dec, Some(ctrl.id));
                 }
                 if !ctrl.enabled {
                     return reply(json!({ "ok": false, "error": format!("Edit field '{}' is disabled.", ctrl.name) }));
                 }
                 if (GetWindowLongW(ctrl.hwnd, GWL_STYLE) as DWORD & ES_READONLY) != 0 {
                     return reply(json!({ "ok": false, "error": format!("Edit field '{}' is read-only.", ctrl.name) }));
+                }
+                // Guard hardware writes & Raw DP validation BEFORE pressing Enter inside an edit field
+                if press_enter {
+                    let enter_cmd = match ctrl.id {
+                        ID_EDIT_BRIGHT => Some(ID_ACT_APPLY_BRIGHT),
+                        ID_EDIT_TEMP => Some(ID_BTN_APPLY_WHITE),
+                        ID_EDIT_TIMER => Some(ID_BTN_SET_TIMER),
+                        ID_EDIT_RAW_ID | ID_EDIT_RAW_VAL => Some(ID_BTN_SEND_RAW),
+                        _ => None,
+                    };
+                    if let Some(cmd_id) = enter_cmd {
+                        // Pre-apply edit text before Raw DP validation when typing into raw_id/raw_val
+                        if cmd_id == ID_BTN_SEND_RAW {
+                            set_edit_string(ctrl.hwnd as usize, text);
+                        }
+                        match evaluate_gui_control_guard(cmd_id, None) {
+                            Ok(Some(dedup_reply)) => return dedup_reply,
+                            Err(blocked_reply) => return blocked_reply,
+                            Ok(None) => {}
+                        }
+                    } else if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                        ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+                    {
+                        return guard_decision_to_reply(other, Some(ctrl.id));
+                    }
+                } else if let other @ (ai_consent::GuardDecision::Deny { .. } | ai_consent::GuardDecision::AutoRevoke { .. }) =
+                    ai_consent::governor_check(ai_consent::GuardOp::ReadOnly)
+                {
+                    return guard_decision_to_reply(other, Some(ctrl.id));
                 }
                 set_edit_string(ctrl.hwnd as usize, text);
                 let wp = ((EN_CHANGE_CODE as WPARAM) << 16) | (ctrl.id as WPARAM);

@@ -216,6 +216,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_ABOUT_BTN_DIAG => (rgb(14, 116, 144), t(TextKey::AboutBtnCopyDiag), None, col_card(), None),
         ID_ABOUT_BTN_AI_AUTH => (rgb(67, 56, 202), t(TextKey::AboutBtnAiAuth), None, col_card(), None),
         ID_AIAUTH_CHK_ACCEPT => (col_input_bg(), "Accept Terms", None, col_card(), None),
+        ID_AIAUTH_CHK_ALLOW_CLOUD => (col_input_bg(), "Allow Cloud", None, col_card(), None),
         ID_AIAUTH_BTN_ACTIVATE => (rgb(5, 150, 105), t(TextKey::AiAuthBtnActivate), None, col_card(), None),
         ID_AIAUTH_BTN_REVEAL => (rgb(37, 99, 235), t(TextKey::AiAuthBtnReveal), None, col_card(), None),
         ID_AIAUTH_BTN_COPY => (rgb(14, 116, 144), t(TextKey::AiAuthBtnCopy), None, col_card(), None),
@@ -593,6 +594,20 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 base_col = rgb(29, 78, 216);
                 fg_custom = Some(rgb(255, 255, 255));
                 custom_border = Some(if is_light_theme() { rgb(29, 78, 216) } else { rgb(147, 197, 253) });
+                dynamic_text = Some("✓".to_string());
+            } else {
+                base_col = col_input_bg();
+                custom_border = Some(rgb(100, 116, 139));
+                dynamic_text = Some(String::new());
+            }
+        }
+        ID_AIAUTH_CHK_ALLOW_CLOUD => {
+            let checked = ai_auth_allow_cloud_checked();
+            outer_bg = col_card();
+            if checked {
+                base_col = rgb(180, 83, 9);
+                fg_custom = Some(rgb(255, 255, 255));
+                custom_border = Some(if is_light_theme() { rgb(180, 83, 9) } else { rgb(251, 191, 36) });
                 dynamic_text = Some("✓".to_string());
             } else {
                 base_col = col_input_bg();

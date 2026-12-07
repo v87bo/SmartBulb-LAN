@@ -136,6 +136,7 @@ pub struct AiAuthSession {
     expires_at: Option<Instant>,
     failed_attempts: u8,
     last_dismissed_at: Option<Instant>,
+    allow_cloud: bool,
     connected: bool,
     last_client_pid: Option<u32>,
     commands_served: u64,
@@ -146,13 +147,24 @@ impl AiAuthSession {
         Self::default()
     }
 
-    /// Activates a new RAM-only 2FA session. Requires explicit `consent_accepted == true` and
-    /// `tier != AiTier::Off`. Never writes anything to disk.
+    /// Activates a new RAM-only 2FA session with LAN-first default (`allow_cloud = false`).
+    /// Requires explicit `consent_accepted == true` and `tier != AiTier::Off`. Never writes to disk.
     pub fn activate(
         &mut self,
         tier: AiTier,
         ttl_secs: Option<u64>,
         consent_accepted: bool,
+    ) -> Result<String, (&'static str, String)> {
+        self.activate_with_options(tier, ttl_secs, consent_accepted, false)
+    }
+
+    /// Activates a new RAM-only 2FA session with explicit Cloud opt-in flag (`allow_cloud`).
+    pub fn activate_with_options(
+        &mut self,
+        tier: AiTier,
+        ttl_secs: Option<u64>,
+        consent_accepted: bool,
+        allow_cloud: bool,
     ) -> Result<String, (&'static str, String)> {
         if !consent_accepted {
             return Err((
@@ -178,6 +190,7 @@ impl AiAuthSession {
         self.expires_at = clamped_ttl.map(|s| Instant::now() + Duration::from_secs(s));
         self.failed_attempts = 0;
         self.last_dismissed_at = None;
+        self.allow_cloud = allow_cloud;
         self.connected = false;
         self.last_client_pid = None;
         self.commands_served = 0;
@@ -207,6 +220,7 @@ impl AiAuthSession {
         self.code_normalized.zeroize();
         self.expires_at = None;
         self.failed_attempts = 0;
+        self.allow_cloud = false;
         self.connected = false;
         self.last_client_pid = None;
         self.commands_served = 0;
@@ -249,6 +263,11 @@ impl AiAuthSession {
     /// Returns `(is_connected, last_client_pid, commands_served)` for live UI/CLI status feedback.
     pub fn connection_info(&self) -> (bool, Option<u32>, u64) {
         (self.connected, self.last_client_pid, self.commands_served)
+    }
+
+    /// Returns whether the user explicitly opted into allowing limited Tuya Cloud calls for this session.
+    pub fn allow_cloud(&self) -> bool {
+        self.allow_cloud
     }
 
     /// Returns the formatted `XXXX-XXXX-XXXX` code strictly for displaying inside the local
@@ -360,6 +379,16 @@ impl AiAuthSession {
         code: &str,
         ttl_secs: Option<u64>,
     ) -> Result<(), String> {
+        self.activate_with_explicit_code_and_options(tier, code, ttl_secs, false)
+    }
+
+    pub fn activate_with_explicit_code_and_options(
+        &mut self,
+        tier: AiTier,
+        code: &str,
+        ttl_secs: Option<u64>,
+        allow_cloud: bool,
+    ) -> Result<(), String> {
         let norm = normalize_2fa_code(code);
         if norm.len() < 8 {
             return Err("AI session code must contain at least 8 alphanumeric characters.".to_string());
@@ -374,6 +403,10 @@ impl AiAuthSession {
         self.code_normalized = Zeroizing::new(norm);
         self.expires_at = clamped_ttl.map(|s| Instant::now() + Duration::from_secs(s));
         self.failed_attempts = 0;
+        self.allow_cloud = allow_cloud;
+        self.connected = false;
+        self.last_client_pid = None;
+        self.commands_served = 0;
         Ok(())
     }
 }
@@ -488,5 +521,14 @@ mod tests {
 
         sess.revoke();
         assert_eq!(sess.connection_info(), (false, None, 0));
+        assert!(!sess.allow_cloud());
+
+        // Opt-in Cloud flag persists only while active and resets on revoke
+        let _ = sess
+            .activate_with_options(AiTier::LightControl, Some(300), true, true)
+            .unwrap();
+        assert!(sess.allow_cloud());
+        sess.revoke();
+        assert!(!sess.allow_cloud());
     }
 }

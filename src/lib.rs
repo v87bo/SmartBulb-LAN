@@ -1,4 +1,5 @@
 pub mod ai_auth;
+pub mod ai_guard;
 pub mod anchor;
 pub mod ap_provisioning;
 pub mod ble;

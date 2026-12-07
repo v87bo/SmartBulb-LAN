@@ -2745,6 +2745,7 @@ fn main() {
             let mut tier = AiTier::LightControl;
             let mut ttl_secs: Option<u64> = Some(900);
             let mut run_mcp = false;
+            let mut allow_cloud = false;
             let mut i = 1;
             while i < args.len() {
                 let a = &args[i];
@@ -2762,6 +2763,8 @@ fn main() {
                     ttl_secs = if s == 0 { None } else { Some(s.clamp(60, 86_400)) };
                 } else if a == "--run-mcp" {
                     run_mcp = true;
+                } else if a == "--allow-cloud" {
+                    allow_cloud = true;
                 }
                 i += 1;
             }
@@ -2770,9 +2773,17 @@ fn main() {
                 Some(s) => format!("{} min", s / 60),
                 None => if lang == Lang::PtBr { "Sem limite".to_string() } else { "No limit".to_string() },
             };
+            let cloud_label = if allow_cloud {
+                if lang == Lang::PtBr { "OPT-IN (cota limitada + disjuntor WAF/429)" } else { "OPT-IN (rate-limited + WAF/429 breaker)" }
+            } else if lang == Lang::PtBr {
+                "DESATIVADA (somente LAN local)"
+            } else {
+                "DISABLED (local LAN-only)"
+            };
             if lang == Lang::PtBr {
                 println!("=== SmartBulb-LAN — Autorização de Acesso IA (2FA · Zero Arquivos) ===");
-                println!("Nível escolhido : {} | Validade: {}", tier.code_name(), ttl_label);
+                println!("Nível escolhido : {} | Validade: {} | Nuvem: {cloud_label}", tier.code_name(), ttl_label);
+                println!("Guarda IA       : ATIVA (anti-strobe 1,5s · proteção Flash · OTA/Unbind bloqueados · auto-revogação em loop)");
                 println!("Termo           : {}", i18n::tr(Lang::PtBr, i18n::TextKey::AiAuthTermsBody));
                 if tier.is_high_risk() {
                     println!("AVISO           : {}", i18n::tr(Lang::PtBr, i18n::TextKey::AiAuthTermsUnrestrictedWarn));
@@ -2780,7 +2791,8 @@ fn main() {
                 println!("\nDigite ACEITO (ou I ACCEPT) no seu teclado físico para confirmar:");
             } else {
                 println!("=== SmartBulb-LAN — AI Access Authorization (2FA · Zero Disk Files) ===");
-                println!("Selected Tier   : {} | Time Limit: {}", tier.code_name(), ttl_label);
+                println!("Selected Tier   : {} | Time Limit: {} | Cloud: {cloud_label}", tier.code_name(), ttl_label);
+                println!("Safety Governor : ON (1.5s anti-strobe · Flash-wear shield · OTA/Unbind locked · runaway auto-revoke)");
                 println!("Terms           : {}", i18n::tr(Lang::En, i18n::TextKey::AiAuthTermsBody));
                 if tier.is_high_risk() {
                     println!("WARNING         : {}", i18n::tr(Lang::En, i18n::TextKey::AiAuthTermsUnrestrictedWarn));
@@ -2796,7 +2808,7 @@ fn main() {
 
             let mut sess = AiAuthSession::new();
             let code = sess
-                .activate(tier, ttl_secs, true)
+                .activate_with_options(tier, ttl_secs, true, allow_cloud)
                 .map_err(|(c, m)| format!("[{c}] {m}"))?;
 
             if lang == Lang::PtBr {
@@ -2811,11 +2823,11 @@ fn main() {
             if lang == Lang::PtBr {
                 println!("\n  CÓDIGO 2FA : {code}");
                 println!("  Uso        : passe `--token={code}` ou `SMARTBULB_AI_TOKEN={code}` à sua IA.");
-                println!("  Segurança  : bloqueio automático após 5 tentativas erradas.");
+                println!("  Segurança  : bloqueio em 5 erros + Guarda IA (anti-strobe, Flash, WAF/429 & loop kill).");
             } else {
                 println!("\n  2FA CODE   : {code}");
                 println!("  Usage      : pass `--token={code}` or `SMARTBULB_AI_TOKEN={code}` to your AI.");
-                println!("  Security   : automatic lockout after 5 invalid attempts.");
+                println!("  Security   : 5-error lockout + Safety Governor (anti-strobe, Flash, WAF/429 & runaway kill).");
             }
 
             if run_mcp {
@@ -2826,8 +2838,12 @@ fn main() {
                     AiTier::FullLab => mcp::McpTier::FullLab,
                     AiTier::Unrestricted => mcp::McpTier::Unrestricted,
                 };
-                eprintln!("[MCP] Starting stdio server (tier={}, 2FA RAM-only lockout active)...", tier.code_name());
-                mcp::run_mcp_stdio_loop(mcp_tier, Some(sess), None)?;
+                eprintln!(
+                    "[MCP] Starting stdio server (tier={}, cloud={}, 2FA RAM-only + Safety Governor active)...",
+                    tier.code_name(),
+                    if allow_cloud { "OPT-IN" } else { "LAN-only" }
+                );
+                mcp::run_mcp_stdio_loop(mcp_tier, Some(sess), None, allow_cloud)?;
             }
             Ok(())
         })(),

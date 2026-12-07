@@ -1236,15 +1236,19 @@ pub(super) fn run_ui_audit(
                 let initially_off = !ai_consent::is_active();
                 windows.push(inspect_window(ai_hw, "AiAuth2FA_Dark", scale_pct));
 
+                // Verify LAN-first default (Cloud opt-in starts unchecked!)
+                let cloud_init_off = !ai_auth_allow_cloud_checked() && !ai_consent::allow_cloud();
+
                 // Check terms checkbox -> Activate button becomes enabled
                 SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_CHK_ACCEPT as usize), 0);
                 pump_messages();
                 let act_enabled_after_chk = !h_act.is_null() && IsWindowEnabled(h_act) != 0;
 
-                // Activate -> session active in RAM & code starts MASKED (not revealed!)
+                // Activate -> session active in RAM, LAN-only by default & code starts MASKED (not revealed!)
                 SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_ACTIVATE as usize), 0);
                 pump_messages();
-                let activated_masked = ai_consent::is_active() && !ai_auth_code_revealed();
+                let activated_masked =
+                    ai_consent::is_active() && !ai_auth_code_revealed() && !ai_consent::allow_cloud();
 
                 // Human clicks [Show Code], then an AI client authenticates -> must auto-hide code & show CONNECTED!
                 SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_REVEAL as usize), 0);
@@ -1261,10 +1265,22 @@ pub(super) fn run_ui_audit(
                     verified_first && ai_consent::is_client_connected() && !ai_auth_code_revealed();
                 windows.push(inspect_window(ai_hw, "AiAuth2FA_Connected", scale_pct));
 
+                // Verify Option A permanent human-only lock on OTA/Unbind even in UNRESTRICTED
+                let ota_locked = matches!(
+                    ai_consent::authorize_action(
+                        ai_consent::AiTier::Unrestricted,
+                        "click",
+                        Some(ID_CLOUD_BTN_UPDATE_FW),
+                        "cloud"
+                    ),
+                    Err(("ERR_HUMAN_ONLY", _))
+                );
+
                 // Revoke -> session back to OFF cleanly
                 SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_REVOKE as usize), 0);
                 pump_messages();
-                let revoked_ok = !ai_consent::is_active() && !ai_consent::is_client_connected();
+                let revoked_ok =
+                    !ai_consent::is_active() && !ai_consent::is_client_connected() && !ai_consent::allow_cloud();
 
                 SendMessageW(ai_hw, WM_CLOSE, 0, 0);
                 pump_messages();
@@ -1272,14 +1288,16 @@ pub(super) fn run_ui_audit(
                 aiauth_ok = ai_opened
                     && act_initially_disabled
                     && initially_off
+                    && cloud_init_off
                     && act_enabled_after_chk
                     && activated_masked
                     && revealed_ok
                     && auto_hidden_on_connect
+                    && ota_locked
                     && revoked_ok
                     && ai_closed;
                 aiauth_detail = format!(
-                    "opened={ai_opened}, init_dis={act_initially_disabled}, init_off={initially_off}, en_after_chk={act_enabled_after_chk}, active_masked={activated_masked}, revealed={revealed_ok}, auto_hidden_on_connect={auto_hidden_on_connect}, revoked={revoked_ok}, closed={ai_closed}"
+                    "opened={ai_opened}, init_dis={act_initially_disabled}, init_off={initially_off}, cloud_off={cloud_init_off}, en_after_chk={act_enabled_after_chk}, active_masked={activated_masked}, revealed={revealed_ok}, auto_hidden_on_connect={auto_hidden_on_connect}, ota_locked={ota_locked}, revoked={revoked_ok}, closed={ai_closed}"
                 );
             }
 

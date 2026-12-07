@@ -49,6 +49,7 @@ src/
 ├── energy.rs               # Real-time wattage physics model, 24h/7d/30d/12m ledger, configurable currency
 ├── i18n.rs                 # Compile-time exhaustive EN / PT-BR localization + OS language auto-detection
 ├── ai_auth.rs              # OS-agnostic 60-bit Base32 2FA RAM-only session, lockout & cooldown engine
+├── ai_guard.rs             # Cross-OS AI Safety Governor (anti-strobe/Flash, Raw DP filter, WAF/429 circuit breaker, runaway auto-revoke)
 ├── trace.rs                # Opt-in zero-cost Causal Flight Recorder ring buffer (auto-redacted NDJSON)
 ├── sim_bulb.rs             # Local virtual Tuya v3.5 TCP+AES-GCM bulb simulator (`--demo` lab)
 ├── platform/               # Clean OS boundary: `windows.rs`, `unix.rs`, `http_stub.rs`, `tls_stub.rs`
@@ -144,7 +145,18 @@ Active Session (`src/ai_auth.rs`)
 | **`AUDIT_ONLY`** | Geometry inspect, diff, redacted `look`, Pixel Oracle, GDI stats, traces, bulb status | All clicks, typing, sliders, bulb state changes |
 | **`LIGHT_CONTROL`** | `AUDIT_ONLY` + ON/OFF, brightness, Kelvin, RGB, scenes, timer | Destructive actions, settings/secrets, `ai_auth` |
 | **`FULL_LAB`** | Full GUI testing & simulator control | Destructive actions (unbind/remove/clear keys), secrets, `ai_auth` |
-| **`UNRESTRICTED`** | Explicit opt-in full control under user responsibility (red alert banner + `[Revoke]`) | Still blocked from `ai_auth` (`ERR_HUMAN_ONLY`) & still bound by 2FA + lockout |
+| **`UNRESTRICTED`** | Explicit opt-in full control under user responsibility (red alert banner + `[Revoke]`) | Still blocked from `ai_auth`, **OTA Firmware Update** & **Cloud/BLE Unbind** (`ERR_HUMAN_ONLY`), and always protected by the **AI Safety Governor** (`src/ai_guard.rs`) |
+
+### AI Safety Governor (`src/ai_guard.rs`)
+
+Even an explicitly authorized AI is always bounded by six runtime guardrails (applied identically to both the Windows GUI Named Pipe bridge and the cross-OS MCP `stdio` server):
+
+1. **Anti-Strobe & SPI NOR Flash-Wear Shield (`G1`):** per-bulb minimum intervals (`1.5 s` ON/OFF power, `500 ms` DP writes), rolling caps (`8/min`, `40/hr` power; `20/min`, `150/hr` DP writes), and no-op deduplication (`ERR_HW_RATE_LIMIT`).
+2. **AI Cloud Quota & Global Circuit Breaker (`G2`):** AI Cloud cap (`6/min`, `40/session`), `60 s` cooldown on `scan-lan`/`scan-ble`/`detect-servers`, plus a global exponential-backoff circuit breaker (`30s -> 120s -> 300s`) in `tuya_cloud.rs` / `tuya_sharing.rs` tripping on `HTTP 429`, `HTTP 403` WAF, `1110`, `28841002`, or `3x 1010/1011/1012` (`ERR_CLOUD_CIRCUIT_OPEN`).
+3. **Safe Raw DP Filter & Permanent OTA/Unbind Lock (`G3`):** AI Raw DPs limited to known lighting DPs (`<= 128 B`, strict scalar type/range bounds -> `ERR_UNSAFE_RAW_DP`); Firmware OTA & Unbind permanently `ERR_HUMAN_ONLY`.
+4. **Dead-Man's Switch (`G4`):** `30/min`, `150/session` command budget; `5` consecutive Governor denials or `10` consecutive errors immediately auto-revoke the 2FA session (`< 1 ms`, RAM zeroized, tray alert -> `ERR_AI_RUNAWAY_REVOKED`).
+5. **LAN-First Isolation (`G5`):** AI sessions default to **LAN-only (`allow_cloud = false`)** unless the human explicitly checks *"Allow Tuya Cloud calls"* in the 2FA dialog or passes `--allow-cloud` to `ai-auth`/`mcp` (`ERR_AI_CLOUD_DISABLED`).
+6. **Live Telemetry (`G6`):** live counters surfaced in the 2FA dialog, `gui ping`, and `[AI-GUARD]` Activity Log entries.
 
 ---
 

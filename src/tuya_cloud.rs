@@ -538,8 +538,16 @@ fn tuya_signed_call_once(
         hdrs.push(("access_token", access_token));
     }
 
-    let resp_str = https_request(&host, method, &canonical_path, &hdrs, body)
-        .map_err(|e| (None, e))?;
+    crate::ai_guard::check_cloud_circuit("Tuya Developer Cloud")
+        .map_err(|(_, msg)| (Some(429), msg))?;
+
+    let resp_str = match https_request(&host, method, &canonical_path, &hdrs, body) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::ai_guard::record_cloud_error(None, &e);
+            return Err((None, e));
+        }
+    };
     let val: Value = serde_json::from_str(&resp_str).map_err(|e| {
         let snippet: String = resp_str.chars().take(160).collect();
         (None, format!("Invalid Tuya OpenAPI JSON from {host}: {e} ({snippet})"))
@@ -555,8 +563,10 @@ fn tuya_signed_call_once(
                 ),
             ));
         }
+        crate::ai_guard::record_cloud_error(Some(code), msg);
         return Err((Some(code), format!("Tuya Cloud API error {code} ({host}): {msg}")));
     }
+    crate::ai_guard::record_cloud_success();
     Ok(val)
 }
 
@@ -1117,6 +1127,7 @@ pub fn clear_token_cache() {
     if let Ok(mut map) = token_cache().lock() {
         map.clear();
     }
+    crate::ai_guard::reset_cloud_circuit();
 }
 
 static TOKEN_FETCH_LOCK: OnceLock<Mutex<()>> = OnceLock::new();

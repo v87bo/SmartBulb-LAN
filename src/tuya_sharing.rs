@@ -365,7 +365,14 @@ pub fn mint_qr_login(
         url_encode_component(uc),
         url_encode_component(sch)
     );
-    let resp_str = https_request(QR_HOST, "POST", &path, &[], "")?;
+    crate::ai_guard::check_cloud_circuit("Smart Life Cloud QR").map_err(|(_, m)| m)?;
+    let resp_str = match https_request(QR_HOST, "POST", &path, &[], "") {
+        Ok(s) => s,
+        Err(e) => {
+            crate::ai_guard::record_cloud_error(None, &e);
+            return Err(e);
+        }
+    };
     let val: Value = serde_json::from_str(&resp_str)
         .map_err(|e| format!("Invalid JSON response from {QR_HOST}: {e}"))?;
     if val.get("success").and_then(|v| v.as_bool()) != Some(true) {
@@ -374,8 +381,11 @@ pub fn mint_qr_login(
             .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
             .unwrap_or_else(|| "ERR".to_string());
         let msg = val.get("msg").and_then(|v| v.as_str()).unwrap_or("unknown error");
+        let parsed_code = code.parse::<i64>().ok();
+        crate::ai_guard::record_cloud_error(parsed_code, &format!("({code}) {msg}"));
         return Err(format!("QR mint failed [{code}]: {msg} (check Client ID, Schema & User Code)."));
     }
+    crate::ai_guard::record_cloud_success();
     let token = val["result"]["qrcode"]
         .as_str()
         .ok_or("Missing result.qrcode in response")?
@@ -411,12 +421,20 @@ pub fn poll_qr_login(
         url_encode_component(cid),
         url_encode_component(user_code.trim())
     );
-    let resp_str = https_request(QR_HOST, "GET", &path, &[], "")?;
+    crate::ai_guard::check_cloud_circuit("Smart Life Cloud QR").map_err(|(_, m)| m)?;
+    let resp_str = match https_request(QR_HOST, "GET", &path, &[], "") {
+        Ok(s) => s,
+        Err(e) => {
+            crate::ai_guard::record_cloud_error(None, &e);
+            return Err(e);
+        }
+    };
     let val: Value = serde_json::from_str(&resp_str)
         .map_err(|e| format!("Invalid poll JSON: {e}"))?;
     if val.get("success").and_then(|v| v.as_bool()) != Some(true) {
         return Ok(None);
     }
+    crate::ai_guard::record_cloud_success();
     let res = &val["result"];
     let t_ms = val.get("t").and_then(|v| v.as_u64()).unwrap_or_else(now_ms);
     let expire_sec = res.get("expire_time").and_then(|v| v.as_u64()).unwrap_or(7200);
@@ -533,7 +551,14 @@ fn sharing_api_request_inner(
         hdrs.push(("Content-Type", "application/json"));
     }
 
-    let resp_str = https_request(&host, method, &full_path, &hdrs, &http_body)?;
+    crate::ai_guard::check_cloud_circuit("Smart Life Cloud QR").map_err(|(_, m)| m)?;
+    let resp_str = match https_request(&host, method, &full_path, &hdrs, &http_body) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::ai_guard::record_cloud_error(None, &e);
+            return Err(e);
+        }
+    };
     let mut ret: Value = serde_json::from_str(&resp_str)
         .map_err(|e| format!("Invalid JSON from QR Sharing API ({host}): {e}"))?;
     if ret.get("success").and_then(|v| v.as_bool()) != Some(true) {
@@ -542,8 +567,11 @@ fn sharing_api_request_inner(
             .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
             .unwrap_or_default();
         let msg = ret.get("msg").and_then(|v| v.as_str()).unwrap_or("unknown error");
+        let parsed_code = code.parse::<i64>().ok();
+        crate::ai_guard::record_cloud_error(parsed_code, &format!("({code}) {msg}"));
         return Err(format!("QR Sharing API error ({code}): {msg}"));
     }
+    crate::ai_guard::record_cloud_success();
 
     if let Some(enc_res) = ret.get("result").and_then(|v| v.as_str()) {
         let dec = aes_gcm_decrypt_sharing(enc_res, &secret)?;

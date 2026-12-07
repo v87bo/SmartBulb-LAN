@@ -19,11 +19,14 @@ pub(super) const ID_AIAUTH_BTN_REVEAL: u16 = 444;
 pub(super) const ID_AIAUTH_BTN_COPY: u16 = 445;
 pub(super) const ID_AIAUTH_BTN_ROTATE: u16 = 446;
 pub(super) const ID_AIAUTH_BTN_REVOKE: u16 = 447;
+pub(super) const ID_AIAUTH_CHK_ALLOW_CLOUD: u16 = 448;
+pub(super) const ID_AIAUTH_MAX_ID: u16 = ID_AIAUTH_CHK_ALLOW_CLOUD;
 
 const AIAUTH_BASE_W: i32 = 584;
-const AIAUTH_BASE_H: i32 = 486;
+const AIAUTH_BASE_H: i32 = 538;
 
 static G_AIAUTH_ACCEPTED: AtomicBool = AtomicBool::new(false);
+static G_AIAUTH_ALLOW_CLOUD: AtomicBool = AtomicBool::new(false);
 static G_AIAUTH_REVEALED: AtomicBool = AtomicBool::new(false);
 static G_AIAUTH_PENDING_TIER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
 static G_AIAUTH_PENDING_TTL: AtomicU32 = AtomicU32::new(900);
@@ -32,6 +35,10 @@ static G_AIAUTH_TTL_CMB: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn ai_auth_terms_accepted() -> bool {
     G_AIAUTH_ACCEPTED.load(Ordering::Acquire)
+}
+
+pub(super) fn ai_auth_allow_cloud_checked() -> bool {
+    G_AIAUTH_ALLOW_CLOUD.load(Ordering::Acquire)
 }
 
 pub(super) fn ai_auth_code_revealed() -> bool {
@@ -188,9 +195,10 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             let f_bold = G_FONT_BOLD.load(Ordering::Relaxed) as HFONT;
             let f_ui = G_FONT_UI.load(Ordering::Relaxed) as HFONT;
 
-            // Reset consent checkbox & code reveal mask on every fresh dialog open unless already active
+            // Reset consent & Cloud opt-in checkboxes on every fresh dialog open unless already active
             let already_active = ai_consent::is_active();
             G_AIAUTH_ACCEPTED.store(already_active, Ordering::Release);
+            G_AIAUTH_ALLOW_CLOUD.store(if already_active { ai_consent::allow_cloud() } else { false }, Ordering::Release);
             G_AIAUTH_REVEALED.store(false, Ordering::Release);
 
             let h_chk = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(133), s(24), s(24), ID_AIAUTH_CHK_ACCEPT, f_bold);
@@ -222,11 +230,12 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             G_AIAUTH_TTL_CMB.store(h_ttl as usize, Ordering::Release);
             sync_ai_auth_combos(hwnd);
 
-            let h_act = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(208), s(528), s(34), ID_AIAUTH_BTN_ACTIVATE, f_bold);
-            let h_rev = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(416), s(126), s(34), ID_AIAUTH_BTN_REVEAL, f_bold);
-            let h_cpy = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(162), s(416), s(126), s(34), ID_AIAUTH_BTN_COPY, f_bold);
-            let h_rot = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(416), s(126), s(34), ID_AIAUTH_BTN_ROTATE, f_bold);
-            let h_kil = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(430), s(416), s(126), s(34), ID_AIAUTH_BTN_REVOKE, f_bold);
+            let h_chk_cloud = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(206), s(24), s(24), ID_AIAUTH_CHK_ALLOW_CLOUD, f_bold);
+            let h_act = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(242), s(528), s(34), ID_AIAUTH_BTN_ACTIVATE, f_bold);
+            let h_rev = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(28), s(474), s(126), s(34), ID_AIAUTH_BTN_REVEAL, f_bold);
+            let h_cpy = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(162), s(474), s(126), s(34), ID_AIAUTH_BTN_COPY, f_bold);
+            let h_rot = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(474), s(126), s(34), ID_AIAUTH_BTN_ROTATE, f_bold);
+            let h_kil = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(430), s(474), s(126), s(34), ID_AIAUTH_BTN_REVOKE, f_bold);
 
             EnableWindow(h_act, if already_active { 1 } else { 0 });
             for hb in [h_rev, h_cpy, h_rot, h_kil] {
@@ -236,6 +245,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             let h_tip = create_tooltip_window(hwnd, p);
             if !h_tip.is_null() {
                 add_tooltip(h_tip, hwnd, h_chk, "Required: confirm that you accept responsibility for all actions performed by the AI under the chosen tier.");
+                add_tooltip(h_tip, hwnd, h_chk_cloud, "Optional (OFF by default): allow the AI to invoke rate-limited Tuya Cloud calls (max 6/min, 40/session) with global WAF/429 circuit breaker protection.");
                 add_tooltip(h_tip, hwnd, h_tier, "Choose the maximum capability tier granted to this 2FA session.");
                 add_tooltip(h_tip, hwnd, h_ttl, "Automatic expiration time limit for this 2FA session.");
                 add_tooltip(h_tip, hwnd, h_act, "Start the local Named Pipe bridge and generate an ephemeral 60-bit RAM-only 2FA code (zero files written to disk).");
@@ -253,13 +263,17 @@ unsafe extern "system" fn ai_auth_wnd_proc(
         }
         WM_ERASEBKGND => 1,
         WM_LBUTTONUP => {
-            // Allow clicking the responsibility label text beside the checkbox to toggle it cleanly
+            // Allow clicking the label text beside either checkbox to toggle it cleanly
             let p = G_SCALE_PCT.load(Ordering::Relaxed);
             let x = (lparam as i32 & 0xFFFF) as i16 as i32;
             let y = ((lparam as i32 >> 16) & 0xFFFF) as i16 as i32;
             if x >= sc(56, p) && x <= sc(556, p) && y >= sc(128, p) && y <= sc(164, p) {
                 let next = !G_AIAUTH_ACCEPTED.load(Ordering::Acquire);
                 G_AIAUTH_ACCEPTED.store(next, Ordering::Release);
+                refresh_ai_auth_window_state();
+            } else if x >= sc(56, p) && x <= sc(556, p) && y >= sc(202, p) && y <= sc(236, p) {
+                let next = !G_AIAUTH_ALLOW_CLOUD.load(Ordering::Acquire);
+                G_AIAUTH_ALLOW_CLOUD.store(next, Ordering::Release);
                 refresh_ai_auth_window_state();
             }
             0
@@ -286,8 +300,8 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             let revealed = G_AIAUTH_REVEALED.load(Ordering::Acquire);
             let (connected, conn_pid, conn_cmds) = ai_consent::connection_info();
 
-            // Card 1: Responsibility & Capability Level (14..278)
-            let card1 = RECT { left: s(16), top: s(14), right: cr.right - s(16), bottom: s(278) };
+            // Card 1: Responsibility, Capability Level & Cloud Opt-in (14..312)
+            let card1 = RECT { left: s(16), top: s(14), right: cr.right - s(16), bottom: s(312) };
             let card1_bd = if is_high_risk { rgb(220, 38, 38) } else { col_border() };
             draw_round_box(hdc, card1, col_card(), card1_bd, rad);
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
@@ -314,7 +328,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                 DT_LEFT | DT_WORDBREAK,
             );
 
-            // Checkbox text beside ID_AIAUTH_CHK_ACCEPT
+            // Checkbox 1 text beside ID_AIAUTH_CHK_ACCEPT
             draw_text(
                 hdc,
                 t(TextKey::AiAuthChkAccept),
@@ -342,30 +356,40 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                 DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
             );
 
+            // Checkbox 2 text beside ID_AIAUTH_CHK_ALLOW_CLOUD (LAN-first default OFF)
+            draw_text(
+                hdc,
+                t(TextKey::AiAuthChkAllowCloud),
+                RECT { left: s(60), top: s(203), right: cr.right - s(28), bottom: s(236) },
+                if ai_auth_allow_cloud_checked() { col_amber() } else { col_muted() },
+                f_ui,
+                DT_LEFT | DT_WORDBREAK,
+            );
+
             // Screen-capture shield notice
             draw_text(
                 hdc,
                 t(TextKey::AiAuthCaptureShieldOn),
-                RECT { left: s(28), top: s(249), right: cr.right - s(28), bottom: s(270) },
+                RECT { left: s(28), top: s(283), right: cr.right - s(28), bottom: s(304) },
                 col_green(),
                 f_ui,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
 
-            // Card 2: Ephemeral 2FA Session Code (286..470)
-            let card2 = RECT { left: s(16), top: s(286), right: cr.right - s(16), bottom: s(470) };
+            // Card 2: Ephemeral 2FA Session Code & Live Safety Governor (320..522)
+            let card2 = RECT { left: s(16), top: s(320), right: cr.right - s(16), bottom: s(522) };
             let card2_bd = if active && connected { col_green() } else { col_border() };
             draw_round_box(hdc, card2, col_card(), card2_bd, rad);
             draw_text(
                 hdc,
                 t(TextKey::AiAuthCardCode),
-                RECT { left: s(28), top: s(293), right: cr.right - s(28), bottom: s(313) },
+                RECT { left: s(28), top: s(327), right: cr.right - s(28), bottom: s(347) },
                 if active && connected { col_green() } else { col_blue() },
                 f_bold,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
 
-            let code_box = RECT { left: s(28), top: s(320), right: cr.right - s(28), bottom: s(376) };
+            let code_box = RECT { left: s(28), top: s(354), right: cr.right - s(28), bottom: s(410) };
             let box_bg = if active && connected && !revealed {
                 col_green_bg()
             } else {
@@ -445,7 +469,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                     .map(|id| format!("PID {id}"))
                     .unwrap_or_else(|| "local".to_string());
                 hint_owned = if i18n::active_lang() == Lang::PtBr {
-                    format!("Sessão em uso ({pid_str} · {conn_cmds} cmd) — clique [Revogar Agora] para encerrar.")
+                    format!("Sessão em uso ({pid_str} · {conn_cmds} cmd) — clique [Revogar] para encerrar.")
                 } else {
                     format!("Live AI session ({pid_str} · {conn_cmds} cmd) — click [Revoke Now] anytime to stop.")
                 };
@@ -458,8 +482,58 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             draw_text(
                 hdc,
                 hint_txt,
-                RECT { left: s(28), top: s(382), right: cr.right - s(28), bottom: s(408) },
+                RECT { left: s(28), top: s(416), right: cr.right - s(28), bottom: s(438) },
                 hint_col,
+                f_ui,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
+
+            // Live Safety Governor telemetry line (G6)
+            let gsnap = ai_consent::governor_snapshot();
+            let cloud_part = if gsnap.cloud_circuit_open_secs > 0 {
+                if i18n::active_lang() == Lang::PtBr {
+                    format!("Nuvem: PAUSADA {}s (WAF/429)", gsnap.cloud_circuit_open_secs)
+                } else {
+                    format!("Cloud: PAUSED {}s (WAF/429)", gsnap.cloud_circuit_open_secs)
+                }
+            } else if gsnap.allow_cloud {
+                if i18n::active_lang() == Lang::PtBr {
+                    format!("Nuvem: {}/{}", gsnap.cloud_calls_session, gsnap.cloud_calls_session_max)
+                } else {
+                    format!("Cloud: {}/{}", gsnap.cloud_calls_session, gsnap.cloud_calls_session_max)
+                }
+            } else if i18n::active_lang() == Lang::PtBr {
+                "Nuvem: OFF (Só LAN)".to_string()
+            } else {
+                "Cloud: OFF (LAN-only)".to_string()
+            };
+            let guard_line = if i18n::active_lang() == Lang::PtBr {
+                format!(
+                    "Guarda IA: ON · Cmd {}/{} · HW {}/{} · {cloud_part}",
+                    gsnap.commands_session,
+                    gsnap.commands_session_max,
+                    gsnap.hw_writes_hour,
+                    gsnap.hw_writes_hour_max,
+                )
+            } else {
+                format!(
+                    "Safety Guard: ON · Cmd {}/{} · HW {}/{} · {cloud_part}",
+                    gsnap.commands_session,
+                    gsnap.commands_session_max,
+                    gsnap.hw_writes_hour,
+                    gsnap.hw_writes_hour_max,
+                )
+            };
+            let guard_col = if gsnap.cloud_circuit_open_secs > 0 || gsnap.blocked_total > 0 {
+                col_amber()
+            } else {
+                col_muted()
+            };
+            draw_text(
+                hdc,
+                &guard_line,
+                RECT { left: s(28), top: s(442), right: cr.right - s(28), bottom: s(464) },
+                guard_col,
                 f_ui,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -491,11 +565,25 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                         G_AIAUTH_ACCEPTED.store(next, Ordering::Release);
                         refresh_ai_auth_window_state();
                     }
+                    ID_AIAUTH_CHK_ALLOW_CLOUD => {
+                        let next = !G_AIAUTH_ALLOW_CLOUD.load(Ordering::Acquire);
+                        G_AIAUTH_ALLOW_CLOUD.store(next, Ordering::Release);
+                        refresh_ai_auth_window_state();
+                    }
                     ID_AIAUTH_BTN_ACTIVATE => {
                         let accepted = G_AIAUTH_ACCEPTED.load(Ordering::Acquire);
+                        let allow_cloud = G_AIAUTH_ALLOW_CLOUD.load(Ordering::Acquire);
                         let tier = selected_tier_from_combo();
                         let ttl = selected_ttl_from_combo();
-                        if ai_consent::activate_session_with_consent(main_hw, tier, ttl, accepted).is_ok() {
+                        if ai_consent::activate_session_with_consent_opts(
+                            main_hw,
+                            tier,
+                            ttl,
+                            accepted,
+                            allow_cloud,
+                        )
+                        .is_ok()
+                        {
                             // Always start masked (`••••-••••-••••`) until user explicitly clicks [Show Code]
                             G_AIAUTH_REVEALED.store(false, Ordering::Release);
                             refresh_ai_auth_window_state();
@@ -539,6 +627,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                     }
                     ID_AIAUTH_BTN_REVOKE => {
                         ai_consent::revoke_session_now(main_hw);
+                        G_AIAUTH_ALLOW_CLOUD.store(false, Ordering::Release);
                         G_AIAUTH_REVEALED.store(false, Ordering::Release);
                         refresh_ai_auth_window_state();
                     }

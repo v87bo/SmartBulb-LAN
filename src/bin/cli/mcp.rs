@@ -9,6 +9,9 @@ use crate::cmd_gui::send_agent_bridge_cmd;
 use crate::transport::{query_live_status, send_dps_cfg};
 use serde_json::{json, Map, Value};
 use smartbulb_lan::ai_auth::{AiAuthSession, AiTier, VerifyOutcome};
+use smartbulb_lan::ai_guard::{
+    validate_ai_raw_dp, AiSafetyGovernor, GuardDecision, GuardOp,
+};
 use smartbulb_lan::config::*;
 use smartbulb_lan::energy::{self, EnergyPeriod};
 use smartbulb_lan::platform;
@@ -54,7 +57,7 @@ pub(crate) fn build_cli_schema_json() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "description": "Local Wi-Fi LAN (v3.3/3.4/3.5), BYOK Cloud v2.0, and BLE controller for Tuya-compatible smart bulbs.",
         "global_flags": ["--auto", "--lan", "--qr", "--dev", "--ble", "--bulb <sel>", "--all", "--json"],
-        "mcp_stdio": "SmartBulbLAN-CLI.exe mcp [--tier=audit|light|lab|unrestricted] [--token=<hex>]",
+        "mcp_stdio": "SmartBulbLAN-CLI.exe mcp [--tier=audit|light|lab|unrestricted] [--allow-cloud] [--token=<code|hex>]",
         "capability_tiers": ["OFF", "AUDIT_ONLY", "LIGHT_CONTROL", "FULL_LAB", "UNRESTRICTED"],
         "commands": [
             { "name": "status", "args": [], "tier": "AUDIT_ONLY", "desc": "Read live bulb state (power, mode, brightness, temp, RGB, online)" },
@@ -294,20 +297,117 @@ fn required_tier_for_tool(name: &str) -> Option<McpTier> {
     }
 }
 
-fn select_cfg_for_args(args: &Value) -> Result<AppConfig, String> {
+/// Selects target bulb config and applies G5 LAN-first isolation when `allow_cloud == false`:
+/// prevents MCP calls from explicitly using `qr`/`dev` OR silently falling back from `auto` to Cloud.
+fn select_cfg_for_args(args: &Value, allow_cloud: bool) -> Result<(AppConfig, bool), (&'static str, String)> {
     let mut cfg = load_config();
     if let Some(sel) = args.get("bulb").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
         let idx = cfg
             .find_bulb_index(sel)
-            .ok_or_else(|| format!("Bulb '{sel}' not found."))?;
+            .ok_or_else(|| ("ERR_BULB_NOT_FOUND", format!("Bulb '{sel}' not found.")))?;
         cfg = cfg
             .config_for_bulb_index(idx)
-            .ok_or_else(|| format!("Bulb '{sel}' out of range."))?;
+            .ok_or_else(|| ("ERR_BULB_NOT_FOUND", format!("Bulb '{sel}' out of range.")))?;
     }
     if let Some(via) = args.get("via").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
         cfg.transport = via.to_ascii_lowercase();
     }
-    Ok(cfg)
+    let uses_cloud = matches!(cfg.transport.as_str(), "qr" | "dev");
+    if !allow_cloud {
+        if uses_cloud {
+            return Err((
+                "ERR_AI_CLOUD_DISABLED",
+                "Cloud transport (qr/dev) is disabled for this AI session (LAN-only default). Restart with `--allow-cloud` if you explicitly want rate-limited Cloud access.".to_string(),
+            ));
+        }
+        // In `auto` mode with `allow_cloud == false`, pin strictly to local LAN or BLE so an offline
+        // bulb NEVER silently falls back to Tuya Cloud behind the user's back!
+        if cfg.transport == "auto" {
+            let has_lan = !cfg.device_id.is_empty() && cfg.local_key.len() == 16;
+            let has_ble = !cfg.ble_mac.trim().is_empty() && !cfg.device_id.is_empty() && cfg.local_key.len() >= 6;
+            if has_lan {
+                cfg.transport = "lan".to_string();
+            } else if has_ble {
+                cfg.transport = "ble".to_string();
+            } else {
+                return Err((
+                    "ERR_AI_CLOUD_DISABLED",
+                    "No local LAN or BLE route configured for this bulb, and Cloud fallback is disabled for AI (LAN-only default). Pass `--allow-cloud` to opt in.".to_string(),
+                ));
+            }
+        }
+    }
+    Ok((cfg, uses_cloud))
+}
+
+fn bulb_guard_key(cfg: &AppConfig) -> String {
+    if !cfg.device_id.trim().is_empty() {
+        cfg.device_id.clone()
+    } else {
+        cfg.device_name.clone()
+    }
+}
+
+fn apply_mcp_guard(
+    governor: &mut AiSafetyGovernor,
+    auth_session: &mut Option<&mut AiAuthSession>,
+    op: GuardOp<'_>,
+) -> Result<Option<Value>, String> {
+    match governor.check_and_record(op) {
+        GuardDecision::Allow => Ok(None),
+        GuardDecision::NoOpDeduplicated { message } => Ok(Some(json!({
+            "ok": true,
+            "deduplicated": true,
+            "message": message,
+        }))),
+        GuardDecision::Deny {
+            error_code,
+            message,
+            retry_after_ms,
+        } => {
+            if let Some(ms) = retry_after_ms {
+                Err(format!("[{error_code}] {message} (retry_after_ms={ms})"))
+            } else {
+                Err(format!("[{error_code}] {message}"))
+            }
+        }
+        GuardDecision::AutoRevoke {
+            error_code,
+            message,
+        } => {
+            if let Some(sess) = auth_session.as_deref_mut() {
+                sess.revoke();
+            }
+            eprintln!("[AI-GUARD] {message}");
+            Err(format!("[{error_code}] {message}"))
+        }
+    }
+}
+
+fn record_mcp_external_denial(
+    governor: &mut AiSafetyGovernor,
+    auth_session: &mut Option<&mut AiAuthSession>,
+    code: &'static str,
+    msg: String,
+) -> String {
+    match governor.record_external_guard_denial(code, msg) {
+        GuardDecision::AutoRevoke {
+            error_code,
+            message,
+        } => {
+            if let Some(sess) = auth_session.as_deref_mut() {
+                sess.revoke();
+            }
+            eprintln!("[AI-GUARD] {message}");
+            format!("[{error_code}] {message}")
+        }
+        GuardDecision::Deny {
+            error_code,
+            message,
+            ..
+        } => format!("[{error_code}] {message}"),
+        _ => format!("[{code}] Denied."),
+    }
 }
 
 fn execute_mcp_tool(
@@ -315,20 +415,36 @@ fn execute_mcp_tool(
     args: &Value,
     tier: McpTier,
     bridge_token: Option<&str>,
+    governor: &mut AiSafetyGovernor,
+    auth_session: &mut Option<&mut AiAuthSession>,
 ) -> Result<Value, String> {
+    if governor.is_runaway_revoked() {
+        return Err(
+            "[ERR_AI_RUNAWAY_REVOKED] AI session was auto-revoked by the Safety Governor due to a runaway loop. Human re-authorization required."
+                .to_string(),
+        );
+    }
+
     let Some(min_tier) = required_tier_for_tool(name) else {
         return Err(format!("Unknown MCP tool '{name}'."));
     };
     if tier == McpTier::Off || tier < min_tier {
-        return Err(format!(
-            "[ERR_TIER_DENIED] Tool '{name}' requires tier {} (active MCP tier: {}).",
-            min_tier.name(),
-            tier.name()
+        return Err(record_mcp_external_denial(
+            governor,
+            auth_session,
+            "ERR_TIER_DENIED",
+            format!(
+                "Tool '{name}' requires tier {} (active MCP tier: {}).",
+                min_tier.name(),
+                tier.name()
+            ),
         ));
     }
 
+    let allow_cloud = governor.allow_cloud();
     match name {
         "smartbulb_list_bulbs" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let cfg = load_config();
             let items: Vec<Value> = cfg
                 .bulbs
@@ -347,10 +463,17 @@ fn execute_mcp_tool(
                     })
                 })
                 .collect();
-            Ok(json!({ "ok": true, "transport": cfg.transport, "bulbs": items }))
+            Ok(json!({ "ok": true, "transport": cfg.transport, "allow_cloud": allow_cloud, "bulbs": items }))
         }
         "smartbulb_status" => {
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let op = if uses_cloud {
+                GuardOp::CloudCall { op_name: "smartbulb_status" }
+            } else {
+                GuardOp::ReadOnly
+            };
+            let _ = apply_mcp_guard(governor, auth_session, op)?;
             let st = query_live_status(&cfg)?;
             Ok(json!({
                 "ok": true,
@@ -363,6 +486,7 @@ fn execute_mcp_tool(
             }))
         }
         "smartbulb_energy_report" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let cfg = load_config();
             let (period, period_name) = match args.get("period").and_then(|v| v.as_str()).unwrap_or("daily") {
                 "weekly" => (EnergyPeriod::Weekly, "weekly"),
@@ -393,7 +517,21 @@ fn execute_mcp_tool(
                 .get("on")
                 .and_then(|v| v.as_bool())
                 .ok_or("Missing boolean argument 'on'.")?;
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("power:{on}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::PowerToggle {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
             let mut dps = Map::new();
             dps.insert(cfg.profile.dp_power.clone(), Value::Bool(on));
             let msg = send_dps_cfg(&cfg, &dps)?;
@@ -411,7 +549,21 @@ fn execute_mcp_tool(
                 .and_then(|v| v.as_u64())
                 .ok_or("Missing integer 'temp' (0..100).")?
                 .clamp(0, 100) as u32;
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("white:{br}:{tp}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::HardwareWrite {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
             let dps = build_white_dps_p(br, tp, &cfg.profile);
             let msg = send_dps_cfg(&cfg, &dps)?;
             platform::notify_running_gui_sync(true);
@@ -425,7 +577,21 @@ fn execute_mcp_tool(
                 .get("brightness")
                 .and_then(|v| v.as_u64())
                 .map(|v| v.clamp(1, 100) as u32);
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("rgb:{r},{g},{b}:{br:?}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::HardwareWrite {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
             let dps = build_color_dps_p(r, g, b, br, &cfg.profile);
             let msg = send_dps_cfg(&cfg, &dps)?;
             platform::notify_running_gui_sync(true);
@@ -439,9 +605,24 @@ fn execute_mcp_tool(
             let preset = SCENE_PRESETS
                 .get(idx)
                 .ok_or("Scene index out of range (expected 0..7).")?;
-            let cfg = select_cfg_for_args(args)?;
-            let dps = match args.get("brightness").and_then(|v| v.as_u64()) {
-                Some(br) => build_scene_dps_scaled(idx, br.clamp(1, 100) as u32, &cfg.profile),
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let br_opt = args.get("brightness").and_then(|v| v.as_u64()).map(|v| v.clamp(1, 100) as u32);
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("scene:{idx}:{br_opt:?}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::HardwareWrite {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
+            let dps = match br_opt {
+                Some(br) => build_scene_dps_scaled(idx, br, &cfg.profile),
                 None => build_scene_dps_p(idx, &cfg.profile),
             };
             let msg = send_dps_cfg(&cfg, &dps)?;
@@ -454,7 +635,21 @@ fn execute_mcp_tool(
                 .and_then(|v| v.as_u64())
                 .ok_or("Missing integer 'minutes' (0..1440).")?
                 .min(1440) as u32;
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("timer:{mins}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::HardwareWrite {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
             let max_secs = if cfg.profile.countdown_max == 0 { 86_400 } else { cfg.profile.countdown_max };
             let secs = mins.saturating_mul(60).min(max_secs);
             let mut dps = Map::new();
@@ -464,6 +659,7 @@ fn execute_mcp_tool(
             Ok(json!({ "ok": true, "bulb": cfg.device_name, "minutes": mins, "seconds": secs, "message": msg }))
         }
         "smartbulb_gui_inspect" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let win = args.get("window").and_then(|v| v.as_str()).unwrap_or("main");
             let pixels = args.get("pixels").and_then(|v| v.as_bool()).unwrap_or(false);
             send_agent_bridge_cmd(
@@ -472,10 +668,12 @@ fn execute_mcp_tool(
             )
         }
         "smartbulb_gui_diff" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let win = args.get("window").and_then(|v| v.as_str()).unwrap_or("main");
             send_agent_bridge_cmd(&json!({ "action": "diff", "window": win }), bridge_token)
         }
         "smartbulb_gui_click" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let target = args
                 .get("target")
                 .and_then(|v| v.as_str())
@@ -489,6 +687,7 @@ fn execute_mcp_tool(
             )
         }
         "smartbulb_trace_dump" => {
+            let _ = apply_mcp_guard(governor, auth_session, GuardOp::ReadOnly)?;
             let since = args.get("since_seq").and_then(|v| v.as_u64()).unwrap_or(0);
             let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(100) as usize;
             let (events, ndjson) = smartbulb_lan::trace::snapshot_events(since, limit);
@@ -497,7 +696,25 @@ fn execute_mcp_tool(
         "smartbulb_raw_dp" => {
             let id = args.get("id").and_then(|v| v.as_str()).ok_or("Missing string 'id'.")?;
             let val = args.get("value").cloned().ok_or("Missing 'value'.")?;
-            let cfg = select_cfg_for_args(args)?;
+            let (cfg, uses_cloud) = select_cfg_for_args(args, allow_cloud)
+                .map_err(|(c, m)| record_mcp_external_denial(governor, auth_session, c, m))?;
+            // G3: Strict lighting Raw DP allowlist & 128-byte scalar validator
+            if let Err((code, msg)) = validate_ai_raw_dp(id, &val, Some(&cfg.profile)) {
+                return Err(record_mcp_external_denial(governor, auth_session, code, msg));
+            }
+            let bkey = bulb_guard_key(&cfg);
+            let fp = format!("raw:{id}:{val}");
+            if let Some(dedup) = apply_mcp_guard(
+                governor,
+                auth_session,
+                GuardOp::HardwareWrite {
+                    bulb_key: &bkey,
+                    fingerprint: Some(&fp),
+                    uses_cloud,
+                },
+            )? {
+                return Ok(dedup);
+            }
             let mut dps = Map::new();
             dps.insert(id.to_string(), val);
             let msg = send_dps_cfg(&cfg, &dps)?;
@@ -509,12 +726,14 @@ fn execute_mcp_tool(
 }
 
 /// Dispatches one JSON-RPC 2.0 MCP message and returns `Some(response)` for requests (or `None` for notifications).
-/// When `auth_session` is `Some(...)`, enforces constant-time 2FA verification + 5-attempt lockout!
+/// Enforces constant-time 2FA verification (when `auth_session` is `Some(...)`), 5-attempt lockout,
+/// and the AI Safety Governor (G1–G5) across every `tools/call`!
 pub(crate) fn handle_mcp_jsonrpc_message(
     msg: &Value,
     tier: McpTier,
     mut auth_session: Option<&mut AiAuthSession>,
     bridge_token: Option<&str>,
+    governor: &mut AiSafetyGovernor,
 ) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
@@ -539,11 +758,22 @@ pub(crate) fn handle_mcp_jsonrpc_message(
                 "version": env!("CARGO_PKG_VERSION"),
             },
             "instructions": format!(
-                "SmartBulb-LAN MCP stdio server active (tier={}). Zero `.tok` files; 2FA lockout at 5 invalid attempts; all secrets redacted.",
-                tier.name()
+                "SmartBulb-LAN MCP stdio server active (tier={}, cloud={}, safety_governor=ON). Zero `.tok` files; 2FA lockout at 5 errors; anti-strobe/Flash/WAF/runaway-loop protection enforced.",
+                tier.name(),
+                if governor.allow_cloud() { "opt-in" } else { "LAN-only" }
             )
         }))),
-        "ping" => Some(ok_resp(json!({ "ok": true, "tier": tier.name() }))),
+        "ping" => {
+            let snap = governor.snapshot();
+            Some(ok_resp(json!({
+                "ok": true,
+                "tier": tier.name(),
+                "allow_cloud": snap.allow_cloud,
+                "commands_session": snap.commands_session,
+                "commands_session_max": snap.commands_session_max,
+                "cloud_circuit_open_secs": snap.cloud_circuit_open_secs,
+            })))
+        }
         "tools/list" => Some(ok_resp(json!({ "tools": mcp_tools_list(tier) }))),
         "tools/call" => {
             if let Some(ref mut sess) = auth_session {
@@ -561,8 +791,9 @@ pub(crate) fn handle_mcp_jsonrpc_message(
                 }
                 if first_conn {
                     eprintln!(
-                        "[AI] MCP client authenticated & CONNECTED (tier={}, RAM-only 2FA session active).",
-                        tier.name()
+                        "[AI] MCP client authenticated & CONNECTED (tier={}, cloud={}, Safety Guard=ON).",
+                        tier.name(),
+                        if governor.allow_cloud() { "OPT-IN" } else { "LAN-only" }
                     );
                 }
             }
@@ -574,18 +805,37 @@ pub(crate) fn handle_mcp_jsonrpc_message(
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            match execute_mcp_tool(tool_name, &tool_args, tier, bridge_token) {
-                Ok(val) => Some(ok_resp(json!({
-                    "isError": false,
-                    "content": [{
-                        "type": "text",
-                        "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
-                    }]
-                }))),
-                Err(e) => Some(ok_resp(json!({
-                    "isError": true,
-                    "content": [{ "type": "text", "text": e }]
-                }))),
+            match execute_mcp_tool(tool_name, &tool_args, tier, bridge_token, governor, &mut auth_session) {
+                Ok(val) => {
+                    governor.record_execution_success();
+                    Some(ok_resp(json!({
+                        "isError": false,
+                        "content": [{
+                            "type": "text",
+                            "text": serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                        }]
+                    })))
+                }
+                Err(e) => {
+                    let already_counted = e.starts_with("[ERR_");
+                    let final_err = if !already_counted {
+                        if let Some((rc, rm)) = governor.record_execution_error() {
+                            if let Some(sess) = auth_session {
+                                sess.revoke();
+                            }
+                            eprintln!("[AI-GUARD] {rm}");
+                            format!("[{rc}] {rm}")
+                        } else {
+                            e
+                        }
+                    } else {
+                        e
+                    };
+                    Some(ok_resp(json!({
+                        "isError": true,
+                        "content": [{ "type": "text", "text": final_err }]
+                    })))
+                }
             }
         }
         other => Some(err_resp(-32601, format!("Method not found: '{other}'"))),
@@ -606,7 +856,9 @@ pub(crate) fn run_mcp_stdio_loop(
     tier: McpTier,
     mut auth_session: Option<AiAuthSession>,
     bridge_token: Option<String>,
+    allow_cloud: bool,
 ) -> Result<(), String> {
+    let mut governor = AiSafetyGovernor::new(allow_cloud);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -625,6 +877,7 @@ pub(crate) fn run_mcp_stdio_loop(
                 tier,
                 auth_session.as_mut(),
                 bridge_token.as_deref(),
+                &mut governor,
             ),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0",
@@ -645,6 +898,7 @@ pub(crate) fn run_mcp_stdio_loop(
 /// Runs the blocking newline-delimited JSON-RPC 2.0 MCP server on `stdin`/`stdout`.
 pub(crate) fn run_mcp_stdio_server(args: &[String]) -> Result<(), String> {
     let mut tier = McpTier::AuditOnly; // Safe read-only default unless user explicitly opts into a higher tier!
+    let mut allow_cloud = false; // G5 LAN-first default unless user explicitly passes --allow-cloud!
     let mut required_token: Option<String> = None;
     let mut bridge_token: Option<String> = std::env::var("SMARTBULB_AI_TOKEN")
         .ok()
@@ -659,6 +913,8 @@ pub(crate) fn run_mcp_stdio_server(args: &[String]) -> Result<(), String> {
         } else if (a == "--tier" || a == "--ai-tier") && i + 1 < args.len() {
             tier = McpTier::parse(&args[i + 1]).ok_or_else(|| format!("Invalid MCP tier '{}'.", args[i + 1]))?;
             i += 1;
+        } else if a == "--allow-cloud" {
+            allow_cloud = true;
         } else if let Some(v) = a.strip_prefix("--require-token=") {
             required_token = Some(v.to_string());
         } else if let Some(v) = a.strip_prefix("--token=") {
@@ -672,13 +928,13 @@ pub(crate) fn run_mcp_stdio_server(args: &[String]) -> Result<(), String> {
 
     let auth_session = if let Some(req_tok) = required_token.filter(|s| !s.is_empty()) {
         let mut s = AiAuthSession::new();
-        s.activate_with_explicit_code(to_ai_tier(tier), &req_tok, None)?;
+        s.activate_with_explicit_code_and_options(to_ai_tier(tier), &req_tok, None, allow_cloud)?;
         Some(s)
     } else {
         None
     };
 
-    run_mcp_stdio_loop(tier, auth_session, bridge_token)
+    run_mcp_stdio_loop(tier, auth_session, bridge_token, allow_cloud)
 }
 
 #[cfg(test)]
@@ -687,19 +943,21 @@ mod tests {
 
     #[test]
     fn test_mcp_initialize_tools_list_and_tier_enforcement() {
+        let mut gov = AiSafetyGovernor::new(false);
+
         // 1. Initialize handshake
         let init_req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
-        let init_resp = handle_mcp_jsonrpc_message(&init_req, McpTier::AuditOnly, None, None).unwrap();
+        let init_resp = handle_mcp_jsonrpc_message(&init_req, McpTier::AuditOnly, None, None, &mut gov).unwrap();
         assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
         assert_eq!(init_resp["result"]["serverInfo"]["name"], "smartbulb-lan");
 
         // 2. Notification produces None
         let notif = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
-        assert!(handle_mcp_jsonrpc_message(&notif, McpTier::AuditOnly, None, None).is_none());
+        assert!(handle_mcp_jsonrpc_message(&notif, McpTier::AuditOnly, None, None, &mut gov).is_none());
 
         // 3. tools/list filters strictly by tier
         let list_req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
-        let list_audit = handle_mcp_jsonrpc_message(&list_req, McpTier::AuditOnly, None, None).unwrap();
+        let list_audit = handle_mcp_jsonrpc_message(&list_req, McpTier::AuditOnly, None, None, &mut gov).unwrap();
         let audit_names: Vec<&str> = list_audit["result"]["tools"]
             .as_array()
             .unwrap()
@@ -717,7 +975,7 @@ mod tests {
             "method": "tools/call",
             "params": { "name": "smartbulb_set_power", "arguments": { "on": true } }
         });
-        let denied = handle_mcp_jsonrpc_message(&call_write, McpTier::AuditOnly, None, None).unwrap();
+        let denied = handle_mcp_jsonrpc_message(&call_write, McpTier::AuditOnly, None, None, &mut gov).unwrap();
         assert_eq!(denied["result"]["isError"], true);
         assert!(denied["result"]["content"][0]["text"]
             .as_str()
@@ -734,7 +992,7 @@ mod tests {
             "params": { "name": "smartbulb_list_bulbs", "arguments": {} }
         });
         for attempt in 1..5 {
-            let bad_tok = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+            let bad_tok = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None, &mut gov).unwrap();
             assert_eq!(bad_tok["result"]["isError"], true);
             assert!(
                 bad_tok["result"]["content"][0]["text"]
@@ -745,7 +1003,7 @@ mod tests {
             );
         }
         // 5th bad attempt triggers hard ERR_LOCKED_OUT!
-        let locked = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+        let locked = handle_mcp_jsonrpc_message(&call_list, McpTier::AuditOnly, Some(&mut sess), None, &mut gov).unwrap();
         assert!(locked["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -757,7 +1015,7 @@ mod tests {
             "method": "tools/call",
             "params": { "_meta": { "token": valid_code }, "name": "smartbulb_list_bulbs", "arguments": {} }
         });
-        let rejected = handle_mcp_jsonrpc_message(&call_valid_after_lock, McpTier::AuditOnly, Some(&mut sess), None).unwrap();
+        let rejected = handle_mcp_jsonrpc_message(&call_valid_after_lock, McpTier::AuditOnly, Some(&mut sess), None, &mut gov).unwrap();
         assert!(rejected["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
@@ -766,5 +1024,50 @@ mod tests {
         // 6. Schema JSON is compact (< 4 KB)
         let schema_str = serde_json::to_string(&build_cli_schema_json()).unwrap();
         assert!(schema_str.len() < 4096, "schema too large: {} bytes", schema_str.len());
+    }
+
+    #[test]
+    fn test_mcp_safety_governor_cloud_isolation_raw_dp_and_runaway_revoke() {
+        let mut gov = AiSafetyGovernor::new(false); // LAN-only default!
+        let mut sess = AiAuthSession::new();
+        let code = sess.activate(AiTier::FullLab, Some(900), true).unwrap();
+
+        // G5: Explicit Cloud via="dev" is blocked by default with ERR_AI_CLOUD_DISABLED
+        let cloud_req = json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "_meta": { "token": code },
+                "name": "smartbulb_status",
+                "arguments": { "via": "dev" }
+            }
+        });
+        let r1 = handle_mcp_jsonrpc_message(&cloud_req, McpTier::FullLab, Some(&mut sess), None, &mut gov).unwrap();
+        assert_eq!(r1["result"]["isError"], true);
+        assert!(r1["result"]["content"][0]["text"].as_str().unwrap().contains("ERR_AI_CLOUD_DISABLED"));
+
+        // G3: Unsafe / unknown factory Raw DP is blocked with ERR_UNSAFE_RAW_DP (even with via=lan)
+        let unsafe_dp = json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "_meta": { "token": code },
+                "name": "smartbulb_raw_dp",
+                "arguments": { "id": "109", "value": true, "via": "lan" }
+            }
+        });
+        let r2 = handle_mcp_jsonrpc_message(&unsafe_dp, McpTier::FullLab, Some(&mut sess), None, &mut gov).unwrap();
+        assert_eq!(r2["result"]["isError"], true);
+        assert!(r2["result"]["content"][0]["text"].as_str().unwrap().contains("ERR_UNSAFE_RAW_DP"));
+
+        // G4: 3 more consecutive Governor rejections (total 5) MUST trigger automatic Dead-Man's Switch!
+        let _ = handle_mcp_jsonrpc_message(&cloud_req, McpTier::FullLab, Some(&mut sess), None, &mut gov).unwrap();
+        let _ = handle_mcp_jsonrpc_message(&cloud_req, McpTier::FullLab, Some(&mut sess), None, &mut gov).unwrap();
+        let kill = handle_mcp_jsonrpc_message(&cloud_req, McpTier::FullLab, Some(&mut sess), None, &mut gov).unwrap();
+        assert_eq!(kill["result"]["isError"], true);
+        assert!(kill["result"]["content"][0]["text"].as_str().unwrap().contains("ERR_AI_RUNAWAY_REVOKED"));
+        assert!(!sess.is_active(), "2FA session MUST be auto-revoked on runaway loop");
     }
 }

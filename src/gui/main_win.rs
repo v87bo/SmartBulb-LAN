@@ -713,12 +713,28 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             0
         }
         WM_APP_AI_REVOKED => {
-            let reason = if wparam == 1 {
+            let reason = if wparam == 2 {
+                "[AI-GUARD] SAFETY KILL: runaway AI loop detected — 2FA session automatically revoked & RAM code zeroized."
+            } else if wparam == 1 {
                 "[AI] SECURITY LOCKOUT: 5 invalid 2FA attempts — bridge automatically closed & RAM code zeroized."
             } else {
                 "[AI] Session TTL expired — bridge automatically closed & RAM code zeroized."
             };
             ai_consent::revoke_session_with_reason(hwnd, reason);
+            if wparam == 2 && !G_AUDIT_MODE.load(Ordering::Relaxed) {
+                let (b_title, b_body) = if i18n::active_lang() == Lang::PtBr {
+                    (
+                        "SmartBulb-LAN — Guarda de Segurança IA",
+                        "Loop descontrolado detectado! Sessão 2FA revogada automaticamente para proteger suas lâmpadas, conta e IP.",
+                    )
+                } else {
+                    (
+                        "SmartBulb-LAN — AI Safety Kill",
+                        "Runaway AI loop detected! 2FA session auto-revoked to protect your bulbs, account, and WAN IP.",
+                    )
+                };
+                tray_show_info_balloon(hwnd, b_title, b_body);
+            }
             0
         }
         WM_APP_AI_CONNECTED => {
