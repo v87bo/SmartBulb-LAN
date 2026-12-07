@@ -1,10 +1,11 @@
-name: CI (Windows Rust Lint, Tests & UI Audit)
+name: CI (Windows Lint, Tests, UI Audit & Cross-OS CLI)
 
 on:
   push:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -14,16 +15,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  verify:
+  verify-windows:
+    name: Windows (Clippy, Tests, Release & UI Audit 100%/150%)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable toolchain (x86_64-pc-windows-msvc)
+      - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-pc-windows-msvc
           components: clippy
 
       - name: Cache Cargo dependencies
@@ -39,24 +40,123 @@ jobs:
 
       - name: Build release binaries
         shell: pwsh
-        run: cargo build --locked --release --target x86_64-pc-windows-msvc
+        run: cargo build --locked --release
 
-      - name: Run automated GUI self-audit (--ui-audit)
+      - name: Run automated GUI self-audit (100% & 150% DPI)
         shell: pwsh
         run: |
-          $exe = ".\target\x86_64-pc-windows-msvc\release\SmartBulbLAN.exe"
-          $report = "ui_audit_report.json"
-          if (Test-Path $report) { Remove-Item $report -Force }
-          $proc = Start-Process -FilePath $exe -ArgumentList @("--ui-audit", $report) -PassThru
-          if (-not $proc.WaitForExit(60000)) {
-            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            throw "SmartBulbLAN --ui-audit timed out after 60 seconds."
+          $exe = ".\target\release\SmartBulbLAN.exe"
+          $failed = $false
+          foreach ($scale in @(100, 150)) {
+            $report = "ui_audit_${scale}.json"
+            if (Test-Path $report) { Remove-Item $report -Force }
+            $proc = Start-Process -FilePath $exe -ArgumentList @("--ui-audit=$report", "--scale=$scale") -PassThru
+            if (-not $proc.WaitForExit(60000)) {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              throw "SmartBulbLAN --ui-audit (scale=${scale}%) timed out after 60 seconds."
+            }
+            $proc.WaitForExit()
+            if (-not (Test-Path $report)) {
+              throw "SmartBulbLAN --ui-audit (scale=${scale}%) did not produce $report."
+            }
+            $r = Get-Content $report -Raw | ConvertFrom-Json
+            Write-Host ("UI Audit [${scale}%] Summary: " + ($r.summary | ConvertTo-Json -Compress))
+            $hasErr = (
+              $proc.ExitCode -ne 0 -or
+              $r.summary.total_issues -ne 0 -or
+              $r.summary.interaction_failures -ne 0 -or
+              $r.summary.gdi_objects_delta -ne 0 -or
+              $r.summary.user_objects_delta -ne 0
+            )
+            if ($hasErr) {
+              $failed = $true
+              Write-Host "::error::UI Audit [${scale}%] failed (exit=$($proc.ExitCode), issues=$($r.summary.total_issues), gdi_delta=$($r.summary.gdi_objects_delta), user_delta=$($r.summary.user_objects_delta), failed_interactions=$($r.summary.interaction_failures))"
+              foreach ($w in $r.windows) {
+                $wIssues = $w.overlaps.Count + $w.clipped_controls.Count + $w.text_overflows.Count + $w.low_contrast_texts.Count + $w.unlabeled_buttons.Count
+                if ($wIssues -gt 0) {
+                  Write-Host "  Window '$($w.name)': overlaps=$($w.overlaps.Count) clipped=$($w.clipped_controls.Count) text_overflows=$($w.text_overflows.Count) low_contrast=$($w.low_contrast_texts.Count) unlabeled=$($w.unlabeled_buttons.Count)"
+                  if ($w.overlaps.Count -gt 0) { Write-Host ("    overlaps: " + ($w.overlaps | ConvertTo-Json -Compress)) }
+                  if ($w.clipped_controls.Count -gt 0) { Write-Host ("    clipped: " + ($w.clipped_controls | ConvertTo-Json -Compress)) }
+                  if ($w.text_overflows.Count -gt 0) { Write-Host ("    text_overflows: " + ($w.text_overflows | ConvertTo-Json -Compress)) }
+                  if ($w.low_contrast_texts.Count -gt 0) { Write-Host ("    low_contrast: " + ($w.low_contrast_texts | ConvertTo-Json -Compress)) }
+                  if ($w.unlabeled_buttons.Count -gt 0) { Write-Host ("    unlabeled: " + ($w.unlabeled_buttons | ConvertTo-Json -Compress)) }
+                }
+              }
+              foreach ($ix in $r.interactions) {
+                if (-not $ix.passed) {
+                  Write-Host "  Failed interaction '$($ix.name)': $($ix.detail)"
+                }
+              }
+            }
           }
-          if (-not (Test-Path $report)) {
-            throw "SmartBulbLAN --ui-audit did not produce $report."
+          if ($failed) {
+            throw "One or more SmartBulbLAN --ui-audit checks failed. See summary above or uploaded artifacts."
           }
-          $r = Get-Content $report -Raw | ConvertFrom-Json
-          Write-Host ("UI Audit Summary: " + ($r.summary | ConvertTo-Json -Compress))
-          if ($proc.ExitCode -ne 0 -or $r.summary.total_issues -ne 0 -or $r.summary.interaction_failures -ne 0) {
-            throw "SmartBulbLAN --ui-audit failed (exit=$($proc.ExitCode), issues=$($r.summary.total_issues), failed_interactions=$($r.summary.interaction_failures))."
+
+      - name: Upload UI audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-audit-reports-windows
+          path: ui_audit_*.json
+          if-no-files-found: ignore
+
+      - name: CLI smoke & 2FA TTY guard check
+        shell: pwsh
+        run: |
+          $cli = ".\target\release\SmartBulbLAN-CLI.exe"
+          & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw "CLI --version failed." }
+          $schema = (& $cli --schema) | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "CLI --schema failed." }
+          $null = $schema | ConvertFrom-Json
+          & $cli diag-report | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "CLI diag-report failed." }
+          $aiOut = ("I ACCEPT" | & $cli ai-auth 2>&1) | Out-String
+          if ($LASTEXITCODE -eq 0 -or $aiOut -notmatch 'ERR_TTY_REQUIRED') {
+            throw "Expected piped ai-auth to fail with ERR_TTY_REQUIRED (exit=$LASTEXITCODE): $aiOut"
           }
+          Write-Host "CLI smoke & non-TTY 2FA guard passed."
+
+  verify-unix:
+    name: Cross-OS CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Lint CLI & core library with Clippy (-D warnings)
+        run: cargo clippy --locked --lib --bin SmartBulbLAN-CLI -- -D warnings
+
+      - name: Run cross-platform unit tests
+        run: cargo test --locked --lib --bin SmartBulbLAN-CLI
+
+      - name: Build SmartBulbLAN-CLI
+        run: cargo build --locked --bin SmartBulbLAN-CLI
+
+      - name: CLI smoke & 2FA TTY guard check
+        run: |
+          ./target/debug/SmartBulbLAN-CLI --version
+          ./target/debug/SmartBulbLAN-CLI --schema | python3 -m json.tool > /dev/null
+          ./target/debug/SmartBulbLAN-CLI diag-report > /dev/null
+          set +e
+          out=$(printf 'I ACCEPT\n' | ./target/debug/SmartBulbLAN-CLI ai-auth 2>&1)
+          rc=$?
+          set -e
+          if [ "$rc" -eq 0 ] || ! echo "$out" | grep -q "ERR_TTY_REQUIRED"; then
+            echo "Expected piped ai-auth to fail with ERR_TTY_REQUIRED (rc=$rc): $out"
+            exit 1
+          fi
+          echo "Cross-OS CLI smoke & non-TTY 2FA guard passed."
