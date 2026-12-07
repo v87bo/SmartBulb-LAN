@@ -115,6 +115,21 @@ const WM_APP_CLOUD_TOOLS_DONE: UINT = WM_APP + 11;
 const WM_APP_ENERGY_DONE: UINT = WM_APP + 12;
 const WM_APP_BLE_PROBE_DONE: UINT = WM_APP + 13;
 const WM_APP_AI_REVOKED: UINT = WM_APP + 15;
+const WM_APP_AI_CONNECTED: UINT = WM_APP + 16;
+
+/// Repaints a window AND all of its child controls safely even when `WS_CLIPCHILDREN` is set.
+/// Avoids stale owner-drawn sibling buttons (e.g. Energy period tabs or Options toggles) while
+/// preserving zero-flicker background painting.
+pub(super) unsafe fn invalidate_with_children(hwnd: HWND) {
+    if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+        let _ = RedrawWindow(
+            hwnd,
+            ptr::null(),
+            ptr::null_mut(),
+            RDW_INVALIDATE | RDW_ALLCHILDREN,
+        );
+    }
+}
 const ID_TIMER_QR_KEEPALIVE: usize = 1;
 
 // Main window button IDs
@@ -1369,9 +1384,10 @@ pub(super) unsafe fn refresh_all_windows_language() {
         if String::from_utf16_lossy(&cls[..n]).eq_ignore_ascii_case("Button") {
             let id = GetDlgCtrlID(child);
             if id > 0 {
-                let lbl = button_style(id as u16).1;
+                let lbl = dynamic_button_label(id as u16)
+                    .unwrap_or_else(|| button_style(id as u16).1.to_string());
                 if !lbl.is_empty() {
-                    let w = to_wide(lbl);
+                    let w = to_wide(&lbl);
                     SetWindowTextW(child, w.as_ptr());
                 }
             }
@@ -1379,6 +1395,15 @@ pub(super) unsafe fn refresh_all_windows_language() {
         1
     }
 
+    let main_hw_title = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+    if !main_hw_title.is_null() && IsWindow(main_hw_title) != 0 {
+        let wt = to_wide(&format!(
+            "SmartBulb-LAN v{} — {}",
+            env!("CARGO_PKG_VERSION"),
+            t(TextKey::MainWinTitleSuffix)
+        ));
+        SetWindowTextW(main_hw_title, wt.as_ptr());
+    }
     let about_hw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
     if !about_hw.is_null() && IsWindow(about_hw) != 0 {
         let wt = to_wide(t(TextKey::AboutWinTitle));
@@ -1390,6 +1415,11 @@ pub(super) unsafe fn refresh_all_windows_language() {
         let wt = to_wide(t(TextKey::EngWinTitle));
         SetWindowTextW(eng_hw, wt.as_ptr());
         sync_energy_window_targets();
+    }
+    let ct_hw = G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND;
+    if !ct_hw.is_null() && IsWindow(ct_hw) != 0 {
+        let wt = to_wide(t(TextKey::CtWinTitle));
+        SetWindowTextW(ct_hw, wt.as_ptr());
     }
     let ai_hw = G_AI_AUTH_HWND.load(Ordering::Acquire) as HWND;
     if !ai_hw.is_null() && IsWindow(ai_hw) != 0 {
@@ -1570,8 +1600,9 @@ pub fn run_gui() -> i32 {
             )
         } else {
             format!(
-                "SmartBulb-LAN v{} — Local Wi-Fi, BYOK Cloud & BLE (Rust)",
-                env!("CARGO_PKG_VERSION")
+                "SmartBulb-LAN v{} — {}",
+                env!("CARGO_PKG_VERSION"),
+                t(TextKey::MainWinTitleSuffix)
             )
         });
         let hwnd = CreateWindowExW(

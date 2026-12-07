@@ -626,7 +626,7 @@ unsafe extern "system" fn flyout_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM,
                 let rr = RECT { left: s(12), top: ry, right: row_right, bottom: ry + rh };
                 draw_round_box(mem_dc, rr, col_card(), col_border(), s(6));
                 G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-                let empty_msg = format!("No bulbs ready for Via: {via}");
+                let empty_msg = format!("{} {via}", t(TextKey::FlyNoBulbsViaPrefix));
                 draw_text(
                     mem_dc,
                     &empty_msg,
@@ -714,7 +714,8 @@ unsafe extern "system" fn flyout_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM,
             // Quick Controls section heading
             G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
             let ctrl_hdr = format!(
-                "QUICK CONTROLS — {}",
+                "{} — {}",
+                t(TextKey::FlyQuickControlsPrefix),
                 truncate_chars(&target_lbl.to_uppercase(), 18)
             );
             draw_text(

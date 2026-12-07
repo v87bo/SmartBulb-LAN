@@ -241,9 +241,9 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_ADV_BTN_GEN_TOK => (rgb(37, 99, 235), "Gen AP Token", None, col_card(), None),
         ID_ADV_BTN_PROV_BLE => (rgb(21, 128, 61), "1-Click Pair Bulb to Account (Bluetooth - No Phone!)", None, col_card(), None),
         ID_ADV_BTN_PROV_AP => (rgb(146, 64, 14), "Send Wi-Fi (AP)", None, col_card(), None),
-        ID_FLY_BTN_READ => (rgb(37, 99, 235), "Read", None, col_bg(), None),
-        ID_FLY_BTN_SEL_ALL => (neutral.0, "All", neutral.1, col_bg(), neutral.2),
-        ID_FLY_BTN_SEL_NONE => (neutral.0, "Clear", neutral.1, col_bg(), neutral.2),
+        ID_FLY_BTN_READ => (rgb(37, 99, 235), t(TextKey::FlyBtnRead), None, col_bg(), None),
+        ID_FLY_BTN_SEL_ALL => (neutral.0, t(TextKey::FlyBtnAll), neutral.1, col_bg(), neutral.2),
+        ID_FLY_BTN_SEL_NONE => (neutral.0, t(TextKey::FlyBtnClear), neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_SCROLL_UP => (neutral.0, "Up", neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_SCROLL_DN => (neutral.0, "Dn", neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_ON => (rgb(22, 163, 74), t(TextKey::BtnTurnOn), None, col_bg(), None),
@@ -252,7 +252,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
             const LABELS: [&str; 5] = ["10%", "25%", "50%", "75%", "100%"];
             (chip_canvas.0, LABELS[(id - ID_FLY_BTN_BR_BASE) as usize], chip_canvas.1, col_bg(), chip_canvas.2)
         }
-        ID_FLY_BTN_W_WARM50 => (rgb(146, 82, 26), "Warm 50%", None, col_bg(), None),
+        ID_FLY_BTN_W_WARM50 => (rgb(146, 82, 26), t(TextKey::FlyBtnWarm50), None, col_bg(), None),
         ID_FLY_BTN_W_WARM100 => (rgb(180, 105, 35), "2700K", None, col_bg(), None),
         ID_FLY_BTN_W_NEUTRAL => (neutral_4500_canvas.0, "4500K", neutral_4500_canvas.1, col_bg(), neutral_4500_canvas.2),
         ID_FLY_BTN_W_COOL => (rgb(59, 120, 198), "6500K", None, col_bg(), None),
@@ -261,23 +261,28 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
             (rgb(r, g, b), name, None, col_bg(), None)
         }
         ID_FLY_BTN_SCN_BASE..=ID_FLY_BTN_SCN_END => {
-            let (_, sname) = FLY_QUICK_SCENES[(id - ID_FLY_BTN_SCN_BASE) as usize];
+            let sname = match (id - ID_FLY_BTN_SCN_BASE) as usize {
+                0 => t(TextKey::FlySceneNight),
+                1 => t(TextKey::FlySceneRead),
+                2 => t(TextKey::FlySceneWork),
+                _ => t(TextKey::FlySceneSoft),
+            };
             (rgb(15, 118, 110), sname, None, col_bg(), None)
         }
         ID_FLY_BTN_OPEN_APP => (rgb(37, 99, 235), t(TextKey::BtnOpenFullApp), None, col_bg(), None),
         ID_FLY_BTN_EXIT => (danger_sec, t(TextKey::BtnExitApp), None, col_bg(), None),
         ID_FLY_ROW_CHK_BASE..=ID_FLY_ROW_CHK_END => (col_input_bg(), "Select Bulb", None, col_card(), None),
         ID_FLY_ROW_PWR_BASE..=ID_FLY_ROW_PWR_END => (rgb(21, 128, 61), t(TextKey::BtnTurnOn), None, col_card(), None),
-        ID_CT_BTN_QR_SCENES => (rgb(37, 99, 235), "Load Scenes", None, col_card(), None),
-        ID_CT_BTN_QR_RUN => (rgb(5, 150, 105), "Run Scene", None, col_card(), None),
-        ID_CT_BTN_LOCK_STATUS => (neutral.0, "Check Lock", neutral.1, col_card(), neutral.2),
-        ID_CT_BTN_LOCK_ON => (rgb(180, 83, 9), "Lock Cloud (LAN Only)", None, col_card(), None),
-        ID_CT_BTN_LOCK_OFF => (rgb(21, 128, 61), "Unlock Cloud", None, col_card(), None),
-        ID_CT_BTN_RENAME => (rgb(67, 56, 202), "Rename Local + Cloud", None, col_card(), None),
-        ID_CT_BTN_DESIRED_SET => (rgb(37, 99, 235), "Queue State", None, col_card(), None),
-        ID_CT_BTN_DESIRED_SHOW => (neutral.0, "View Queue", neutral.1, col_card(), neutral.2),
-        ID_CT_BTN_INSIGHTS => (rgb(15, 118, 110), "Run Forensic Insights", None, col_card(), None),
-        ID_CT_BTN_PULSE_PROBE => (rgb(14, 116, 144), "Probe Pulse", None, col_card(), None),
+        ID_CT_BTN_QR_SCENES => (rgb(37, 99, 235), t(TextKey::CtBtnLoadScenes), None, col_card(), None),
+        ID_CT_BTN_QR_RUN => (rgb(5, 150, 105), t(TextKey::CtBtnRunScene), None, col_card(), None),
+        ID_CT_BTN_LOCK_STATUS => (neutral.0, t(TextKey::CtBtnCheckLock), neutral.1, col_card(), neutral.2),
+        ID_CT_BTN_LOCK_ON => (rgb(180, 83, 9), t(TextKey::CtBtnLockCloud), None, col_card(), None),
+        ID_CT_BTN_LOCK_OFF => (rgb(21, 128, 61), t(TextKey::CtBtnUnlockCloud), None, col_card(), None),
+        ID_CT_BTN_RENAME => (rgb(67, 56, 202), t(TextKey::CtBtnRenameBoth), None, col_card(), None),
+        ID_CT_BTN_DESIRED_SET => (rgb(37, 99, 235), t(TextKey::CtBtnQueueState), None, col_card(), None),
+        ID_CT_BTN_DESIRED_SHOW => (neutral.0, t(TextKey::CtBtnViewQueue), neutral.1, col_card(), neutral.2),
+        ID_CT_BTN_INSIGHTS => (rgb(15, 118, 110), t(TextKey::CtBtnInsights), None, col_card(), None),
+        ID_CT_BTN_PULSE_PROBE => (rgb(14, 116, 144), t(TextKey::CtBtnProbePulse), None, col_card(), None),
         ID_ENG_TAB_DAILY => (chip_canvas.0, t(TextKey::EngTabDaily), chip_canvas.1, col_bg(), chip_canvas.2),
         ID_ENG_TAB_WEEKLY => (chip_canvas.0, t(TextKey::EngTabWeekly), chip_canvas.1, col_bg(), chip_canvas.2),
         ID_ENG_TAB_MONTHLY => (chip_canvas.0, t(TextKey::EngTabMonthly), chip_canvas.1, col_bg(), chip_canvas.2),
@@ -288,6 +293,176 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_ENG_BTN_COPY_INFO => (neutral.0, t(TextKey::EngBtnCopyInfo), neutral.1, col_card(), neutral.2),
         ID_ENG_BTN_TOGGLE_MON => (rgb(21, 128, 61), t(TextKey::EngMonitorOn), None, col_bg(), None),
         _ => (neutral.0, "Action", neutral.1, col_card(), neutral.2),
+    }
+}
+
+/// Resolves the LIVE dynamic label painted onto state-dependent owner-draw buttons
+/// (used by both `draw_owner_button` and `agent_bridge` `gui inspect` for 100% parity).
+pub(super) fn dynamic_button_label(id: u16) -> Option<String> {
+    match id {
+        ID_BTN_TOGGLE_LOG => {
+            let show_log = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.show_log))
+                    .unwrap_or(true)
+            });
+            Some(t(if show_log { TextKey::BtnHideLog } else { TextKey::BtnShowLog }).to_string())
+        }
+        ID_BTN_LIVE_SYNC => {
+            let live_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.live_sync))
+                    .unwrap_or(true)
+            });
+            Some(t(if live_on { TextKey::BtnLiveSyncOn } else { TextKey::BtnLiveSyncOff }).to_string())
+        }
+        ID_BTN_THEME => Some(
+            t(if is_light_theme() {
+                TextKey::BtnThemeDark
+            } else {
+                TextKey::BtnThemeLight
+            })
+            .to_string(),
+        ),
+        ID_BTN_ENERGY_INFO => {
+            let mon_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.energy_monitoring))
+                    .unwrap_or(true)
+            });
+            Some(t(if mon_on { TextKey::BtnEnergyInfo } else { TextKey::BtnEnergyOff }).to_string())
+        }
+        ID_ABOUT_BTN_HOTKEYS => {
+            let hk_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.global_hotkeys))
+                    .unwrap_or(false)
+            });
+            Some(
+                t(if hk_on {
+                    TextKey::AboutBtnHotkeysOn
+                } else {
+                    TextKey::AboutBtnHotkeysOff
+                })
+                .to_string(),
+            )
+        }
+        ID_ABOUT_BTN_STARTUP => Some(
+            t(if is_start_with_windows_enabled() {
+                TextKey::AboutBtnStartupOn
+            } else {
+                TextKey::AboutBtnStartupOff
+            })
+            .to_string(),
+        ),
+        ID_ABOUT_BTN_AI_AUTH => {
+            if let Some((_, badge)) = ai_consent::banner_status() {
+                Some(format!("{}  [{badge}]", t(TextKey::AboutBtnAiAuth)))
+            } else {
+                Some(t(TextKey::AboutBtnAiAuth).to_string())
+            }
+        }
+        ID_AIAUTH_BTN_REVEAL => Some(
+            t(if ai_auth_code_revealed() {
+                TextKey::AiAuthBtnHide
+            } else {
+                TextKey::AiAuthBtnReveal
+            })
+            .to_string(),
+        ),
+        ID_ENG_BTN_TOGGLE_MON => {
+            let mon_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.cfg.energy_monitoring))
+                    .unwrap_or(true)
+            });
+            Some(
+                t(if mon_on {
+                    TextKey::EngMonitorOn
+                } else {
+                    TextKey::EngMonitorOff
+                })
+                .to_string(),
+            )
+        }
+        ID_HOME_BTN_SEL_ALL => {
+            let all_sel = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| {
+                        let s = g.as_ref()?;
+                        let vis = s.home_visible_indices();
+                        Some(!vis.is_empty() && vis.iter().all(|i| s.selected_bulbs.contains(i)))
+                    })
+                    .unwrap_or(false)
+            });
+            Some(
+                t(if all_sel {
+                    TextKey::BtnDeselectAll
+                } else {
+                    TextKey::BtnSelectAll
+                })
+                .to_string(),
+            )
+        }
+        ID_HOME_BTN_GROUP_OPEN => {
+            let cnt = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.selected_group_indices().len()))
+                    .unwrap_or(0)
+            });
+            if cnt >= 2 {
+                Some(if i18n::active_lang() == Lang::PtBr {
+                    format!("Controlar Grupo ({cnt}) ->")
+                } else {
+                    format!("Control Group ({cnt}) ->")
+                })
+            } else {
+                Some(t(TextKey::BtnControlGroup).to_string())
+            }
+        }
+        ID_HOME_ROW_REN_BASE..=ID_HOME_ROW_REN_END => {
+            let slot = (id - ID_HOME_ROW_REN_BASE) as usize;
+            let is_ren = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| {
+                        let s = g.as_ref()?;
+                        let vis = s.home_visible_indices();
+                        let idx = *vis.get(s.home_scroll + slot)?;
+                        Some(s.renaming_bulb_idx == Some(idx))
+                    })
+                    .unwrap_or(false)
+            });
+            Some(t(if is_ren { TextKey::BtnSave } else { TextKey::BtnRename }).to_string())
+        }
+        ID_HOME_ROW_PWR_BASE..=ID_HOME_ROW_PWR_END => {
+            let slot = (id - ID_HOME_ROW_PWR_BASE) as usize;
+            let is_on = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| {
+                        let s = g.as_ref()?;
+                        let vis = s.home_visible_indices();
+                        let idx = *vis.get(s.home_scroll + slot)?;
+                        Some(s.row_visual_status_at(idx).effective_power)
+                    })
+                    .unwrap_or(false)
+            });
+            Some(t(if is_on { TextKey::BtnTurnOff } else { TextKey::BtnTurnOn }).to_string())
+        }
+        ID_FLY_ROW_PWR_BASE..=ID_FLY_ROW_PWR_END => {
+            let slot = (id - ID_FLY_ROW_PWR_BASE) as usize;
+            let is_on = flyout_slot_is_on(slot);
+            Some(t(if is_on { TextKey::BtnTurnOff } else { TextKey::BtnTurnOn }).to_string())
+        }
+        _ => None,
     }
 }
 
@@ -1448,45 +1623,47 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         );
 
         let sub = if d.busy {
-            format!("Running: {}", truncate_chars(&d.busy_text, 64))
+            format!("{} {}", t(TextKey::HdrRunningPrefix), truncate_chars(&d.busy_text, 64))
         } else {
+            let lbl_bulbs = t(TextKey::HdrMyBulbs);
+            let lbl_sel = t(TextKey::HdrSelected);
             match d.view {
                 MainView::Home => {
                     if d.via_raw == "ble" {
                         if d.ble_probe_busy {
                             format!(
-                                "My Bulbs: {}/{} | Via: BLE | Checking nearby Bluetooth LE...",
+                                "{lbl_bulbs}: {}/{} | Via: BLE | Checking nearby Bluetooth LE...",
                                 d.visible_count, d.bulb_count
                             )
                         } else if d.ble_radio_err.is_some() {
                             format!(
-                                "My Bulbs: {}/{} | Via: BLE | Bluetooth adapter OFF or unavailable",
+                                "{lbl_bulbs}: {}/{} | Via: BLE | Bluetooth adapter OFF or unavailable",
                                 d.visible_count, d.bulb_count
                             )
                         } else if d.visible_count > 0 && d.ble_ready_count == 0 && d.ble_offline_count == d.visible_count {
                             format!(
-                                "My Bulbs: {}/{} | Via: BLE | 0 nearby (Wi-Fi bulbs disable BLE while online)",
+                                "{lbl_bulbs}: {}/{} | Via: BLE | 0 nearby (Wi-Fi bulbs disable BLE while online)",
                                 d.visible_count, d.bulb_count
                             )
                         } else if d.ble_ready_count > 0 {
                             format!(
-                                "My Bulbs: {}/{} | Via: BLE | {} nearby ({} ON)",
+                                "{lbl_bulbs}: {}/{} | Via: BLE | {} nearby ({} ON)",
                                 d.visible_count, d.bulb_count, d.ble_ready_count, d.ble_on_count
                             )
                         } else {
                             format!(
-                                "My Bulbs: {}/{} | Selected: {} | Via: BLE",
+                                "{lbl_bulbs}: {}/{} | {lbl_sel}: {} | Via: BLE",
                                 d.visible_count, d.bulb_count, d.selected_count
                             )
                         }
                     } else if d.visible_count < d.bulb_count {
                         format!(
-                            "My Bulbs: {}/{} ({} ON) | Selected: {} | Via: {}",
+                            "{lbl_bulbs}: {}/{} ({} ON) | {lbl_sel}: {} | Via: {}",
                             d.visible_count, d.bulb_count, d.bulbs_on_count, d.selected_count, d.via_label
                         )
                     } else {
                         format!(
-                            "My Bulbs: {} ({} ON) | Selected: {} | Via: {}",
+                            "{lbl_bulbs}: {} ({} ON) | {lbl_sel}: {} | Via: {}",
                             d.bulb_count, d.bulbs_on_count, d.selected_count, d.via_label
                         )
                     }
@@ -1500,7 +1677,8 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(
-                        "GROUP: {} Selected ({} ON) | {} | Via: {}",
+                        "{}: {} {lbl_sel} ({} ON) | {} | Via: {}",
+                        if i18n::active_lang() == Lang::PtBr { "GRUPO" } else { "GROUP" },
                         d.group_names.len(),
                         grp_on,
                         truncate_chars(&names_joined, 26),
@@ -1535,9 +1713,26 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     } else {
                         format!("{name_short} | ")
                     };
+                    let mode_disp = if i18n::active_lang() == Lang::PtBr {
+                        match d.bulb.work_mode.as_str() {
+                            "colour" => "cor",
+                            "white" => "branco",
+                            "scene" => "cena",
+                            other => other,
+                        }
+                    } else {
+                        d.bulb.work_mode.as_str()
+                    };
                     format!(
-                        "{}{}{} | Bright {}% | White {}% | Timer {}s",
-                        ident, on_tag, d.bulb.work_mode, d.bulb.brightness_pct, d.bulb.temp_pct, d.bulb.countdown_sec
+                        "{}{}{} | {} {}% | {} {}% | Timer {}s",
+                        ident,
+                        on_tag,
+                        mode_disp,
+                        t(TextKey::HdrBrightShort),
+                        d.bulb.brightness_pct,
+                        t(TextKey::HdrWhiteShort),
+                        d.bulb.temp_pct,
+                        d.bulb.countdown_sec
                     )
                 }
             }
@@ -1623,12 +1818,15 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
             }
         };
         if let Some((ai_tier, ai_label)) = ai_active {
+            let ai_connected = ai_consent::is_client_connected();
             let (pill_bg, pill_border, pill_fg) = if ai_tier.is_high_risk() {
                 if is_light_theme() {
                     (rgb(254, 226, 226), rgb(220, 38, 38), rgb(153, 27, 27))
                 } else {
                     (rgb(69, 10, 10), rgb(248, 113, 113), rgb(254, 226, 226))
                 }
+            } else if ai_connected {
+                (col_green_bg(), col_green_border(), col_green())
             } else if is_light_theme() {
                 (rgb(224, 242, 254), rgb(2, 132, 199), rgb(7, 89, 133))
             } else {
@@ -1966,9 +2164,9 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     draw_text(mem_dc, "Via:", RECT { left: s(358), top: s(103), right: s(388), bottom: s(131) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                     draw_text(mem_dc, "Sync:", RECT { left: s(494), top: s(103), right: s(536), bottom: s(131) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
                     let right_info = if !d.model_short.is_empty() {
-                        format!("Model: {}", d.model_short)
+                        format!("{} {}", t(TextKey::LblModelPrefix), d.model_short)
                     } else {
-                        "Auto-save ON".to_string()
+                        t(TextKey::LblAutoSaveOn).to_string()
                     };
                     draw_text(mem_dc, &right_info, RECT { left: s(648), top: s(103), right: cw - s(26), bottom: s(131) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
@@ -2007,17 +2205,17 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     .unwrap_or(d.bulb.temp_pct);
                     let (mode_txt, dot_col) = match d.bulb.work_mode.as_str() {
                         "colour" => (
-                            "MODE: RGB COLOR".to_string(),
+                            t(TextKey::PillModeRgb).to_string(),
                             rgb(d.bulb.rgb.0, d.bulb.rgb.1, d.bulb.rgb.2),
                         ),
                         "scene" => (
-                            "MODE: SCENE".to_string(),
+                            t(TextKey::PillModeScene).to_string(),
                             rgb(16, 185, 129),
                         ),
                         _ => {
                             let k = white_temp_kelvin_approx(live_temp_pct);
                             (
-                                format!("MODE: WHITE • {k}K"),
+                                format!("{} • {k}K", t(TextKey::PillModeWhitePrefix)),
                                 kelvin_gradient_color((live_temp_pct as f32) / 100.0),
                             )
                         }
@@ -2069,8 +2267,14 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 draw_text(
                     mem_dc,
                     &format!(
-                        "3. RGB COLOR (DP {}), SCENES (DP {}), TIMER (DP {}) & RAW DP",
-                        d.profile.dp_colour, d.profile.dp_scene, d.profile.dp_countdown
+                        "{} (DP {}), {} (DP {}), {} (DP {}) & {}",
+                        t(TextKey::Card3RgbPrefix),
+                        d.profile.dp_colour,
+                        t(TextKey::Card3ScenesWord),
+                        d.profile.dp_scene,
+                        t(TextKey::Card3TimerWord),
+                        d.profile.dp_countdown,
+                        t(TextKey::Card3RawDpSuffix),
                     ),
                     RECT { left: s(28), top: s(370), right: if has_card3_pill { cw - s(164) } else { cw - s(28) }, bottom: s(390) },
                     col_amber(),
@@ -2079,9 +2283,9 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 );
                 if has_card3_pill {
                     let (c3_txt, c3_dot) = if d.bulb.work_mode == "colour" {
-                        ("RGB ACTIVE", rgb(d.bulb.rgb.0, d.bulb.rgb.1, d.bulb.rgb.2))
+                        (t(TextKey::PillRgbActive), rgb(d.bulb.rgb.0, d.bulb.rgb.1, d.bulb.rgb.2))
                     } else {
-                        ("SCENE ACTIVE", rgb(16, 185, 129))
+                        (t(TextKey::PillSceneActive), rgb(16, 185, 129))
                     };
                     let (c3_bg, c3_fg, c3_bd) = mode_pill_colors(c3_dot, is_light_theme());
                     let c3_dot_fill = if is_light_theme() {

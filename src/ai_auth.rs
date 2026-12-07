@@ -136,6 +136,9 @@ pub struct AiAuthSession {
     expires_at: Option<Instant>,
     failed_attempts: u8,
     last_dismissed_at: Option<Instant>,
+    connected: bool,
+    last_client_pid: Option<u32>,
+    commands_served: u64,
 }
 
 impl AiAuthSession {
@@ -175,10 +178,13 @@ impl AiAuthSession {
         self.expires_at = clamped_ttl.map(|s| Instant::now() + Duration::from_secs(s));
         self.failed_attempts = 0;
         self.last_dismissed_at = None;
+        self.connected = false;
+        self.last_client_pid = None;
+        self.commands_served = 0;
         Ok(code)
     }
 
-    /// Rotates the RAM-only 2FA code for an already-active session (resets failed attempts to 0).
+    /// Rotates the RAM-only 2FA code for an already-active session (resets failed attempts & connection state).
     pub fn rotate_code(&mut self) -> Result<String, (&'static str, String)> {
         if !self.is_active() {
             return Err(("ERR_BRIDGE_OFF", "AI session is not active.".to_string()));
@@ -188,6 +194,9 @@ impl AiAuthSession {
         self.code_formatted = Zeroizing::new(code.clone());
         self.code_normalized = Zeroizing::new(norm);
         self.failed_attempts = 0;
+        self.connected = false;
+        self.last_client_pid = None;
+        self.commands_served = 0;
         Ok(code)
     }
 
@@ -198,6 +207,9 @@ impl AiAuthSession {
         self.code_normalized.zeroize();
         self.expires_at = None;
         self.failed_attempts = 0;
+        self.connected = false;
+        self.last_client_pid = None;
+        self.commands_served = 0;
     }
 
     /// Returns `true` if the session expired and was auto-revoked.
@@ -234,6 +246,11 @@ impl AiAuthSession {
         self.failed_attempts
     }
 
+    /// Returns `(is_connected, last_client_pid, commands_served)` for live UI/CLI status feedback.
+    pub fn connection_info(&self) -> (bool, Option<u32>, u64) {
+        (self.connected, self.last_client_pid, self.commands_served)
+    }
+
     /// Returns the formatted `XXXX-XXXX-XXXX` code strictly for displaying inside the local
     /// human-only consent UI (never exposed over any IPC/log/file).
     pub fn current_code_for_owner(&mut self) -> Option<String> {
@@ -245,20 +262,36 @@ impl AiAuthSession {
 
     /// Constant-time 2FA verification with strict 5-attempt automatic lockout.
     pub fn verify(&mut self, presented: &str) -> VerifyOutcome {
+        self.verify_and_track(presented, None).0
+    }
+
+    /// Constant-time 2FA verification returning `(outcome, first_connection)` while recording
+    /// authenticated client PID and total commands served in RAM.
+    pub fn verify_and_track(
+        &mut self,
+        presented: &str,
+        client_pid: Option<u32>,
+    ) -> (VerifyOutcome, bool) {
         if self.tier == AiTier::Off || self.code_normalized.is_empty() {
-            return VerifyOutcome::Denied {
-                error_code: "ERR_BRIDGE_OFF",
-                message: "AI access is OFF. Ask the user to approve access via the 2FA dialog or `ai-auth`."
-                    .to_string(),
-                auto_revoked: false,
-            };
+            return (
+                VerifyOutcome::Denied {
+                    error_code: "ERR_BRIDGE_OFF",
+                    message: "AI access is OFF. Ask the user to approve access via the 2FA dialog or `ai-auth`."
+                        .to_string(),
+                    auto_revoked: false,
+                },
+                false,
+            );
         }
         if self.expire_if_due() {
-            return VerifyOutcome::Denied {
-                error_code: "ERR_TOKEN_EXPIRED",
-                message: "AI 2FA session TTL expired; user must re-authorize.".to_string(),
-                auto_revoked: true,
-            };
+            return (
+                VerifyOutcome::Denied {
+                    error_code: "ERR_TOKEN_EXPIRED",
+                    message: "AI 2FA session TTL expired; user must re-authorize.".to_string(),
+                    auto_revoked: true,
+                },
+                false,
+            );
         }
         let cand_norm = Zeroizing::new(normalize_2fa_code(presented));
         let cand_b = cand_norm.as_bytes();
@@ -268,28 +301,40 @@ impl AiAuthSession {
             && cand_b.ct_eq(expect_b).unwrap_u8() == 1;
         if matched {
             self.failed_attempts = 0;
-            return VerifyOutcome::Authorized(self.tier);
+            let first_connection = !self.connected;
+            self.connected = true;
+            self.commands_served = self.commands_served.saturating_add(1);
+            if client_pid.is_some() {
+                self.last_client_pid = client_pid;
+            }
+            return (VerifyOutcome::Authorized(self.tier), first_connection);
         }
 
         self.failed_attempts = self.failed_attempts.saturating_add(1);
         if self.failed_attempts >= MAX_FAILED_ATTEMPTS {
             self.revoke();
-            return VerifyOutcome::Denied {
-                error_code: "ERR_LOCKED_OUT",
-                message: format!(
-                    "SECURITY LOCKOUT: {MAX_FAILED_ATTEMPTS} invalid 2FA attempts — AI session automatically revoked."
-                ),
-                auto_revoked: true,
-            };
+            return (
+                VerifyOutcome::Denied {
+                    error_code: "ERR_LOCKED_OUT",
+                    message: format!(
+                        "SECURITY LOCKOUT: {MAX_FAILED_ATTEMPTS} invalid 2FA attempts — AI session automatically revoked."
+                    ),
+                    auto_revoked: true,
+                },
+                false,
+            );
         }
         let rem = MAX_FAILED_ATTEMPTS.saturating_sub(self.failed_attempts);
-        VerifyOutcome::Denied {
-            error_code: "ERR_AUTH_REQUIRED",
-            message: format!(
-                "Invalid or missing 2FA code ({rem} attempt(s) remaining before automatic lockout)."
-            ),
-            auto_revoked: false,
-        }
+        (
+            VerifyOutcome::Denied {
+                error_code: "ERR_AUTH_REQUIRED",
+                message: format!(
+                    "Invalid or missing 2FA code ({rem} attempt(s) remaining before automatic lockout)."
+                ),
+                auto_revoked: false,
+            },
+            false,
+        )
     }
 
     /// Records that the user dismissed/declined an AI authorization popup to enforce a 30s anti-spam cooldown.
@@ -413,5 +458,35 @@ mod tests {
         assert!(sess.check_request_cooldown().is_ok());
         sess.note_request_dismissed();
         assert!(sess.check_request_cooldown().is_err());
+    }
+
+    #[test]
+    fn test_connection_tracking_first_connect_and_reset_on_rotate_revoke() {
+        let mut sess = AiAuthSession::new();
+        let code = sess.activate(AiTier::LightControl, Some(900), true).unwrap();
+        assert_eq!(sess.connection_info(), (false, None, 0));
+
+        // 1st authenticated request triggers first_connection == true and captures client PID
+        let (out1, first1) = sess.verify_and_track(&code, Some(4242));
+        assert_eq!(out1, VerifyOutcome::Authorized(AiTier::LightControl));
+        assert!(first1);
+        assert_eq!(sess.connection_info(), (true, Some(4242), 1));
+
+        // 2nd authenticated request increments command count with first_connection == false
+        let (out2, first2) = sess.verify_and_track(&code, Some(4242));
+        assert_eq!(out2, VerifyOutcome::Authorized(AiTier::LightControl));
+        assert!(!first2);
+        assert_eq!(sess.connection_info(), (true, Some(4242), 2));
+
+        // Rotating code resets connection state until the new code is presented
+        let code2 = sess.rotate_code().unwrap();
+        assert_eq!(sess.connection_info(), (false, None, 0));
+        let (out3, first3) = sess.verify_and_track(&code2, Some(7777));
+        assert_eq!(out3, VerifyOutcome::Authorized(AiTier::LightControl));
+        assert!(first3);
+        assert_eq!(sess.connection_info(), (true, Some(7777), 1));
+
+        sess.revoke();
+        assert_eq!(sess.connection_info(), (false, None, 0));
     }
 }

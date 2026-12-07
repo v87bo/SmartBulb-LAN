@@ -1246,10 +1246,25 @@ pub(super) fn run_ui_audit(
                 pump_messages();
                 let activated_masked = ai_consent::is_active() && !ai_auth_code_revealed();
 
+                // Human clicks [Show Code], then an AI client authenticates -> must auto-hide code & show CONNECTED!
+                SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_REVEAL as usize), 0);
+                pump_messages();
+                let revealed_ok = ai_auth_code_revealed();
+                let owner_code = ai_consent::current_code_for_owner().unwrap_or_default();
+                let verified_first = matches!(
+                    ai_consent::verify_token_ct_with_pid(&owner_code, Some(4242)),
+                    Ok((_, true, 1))
+                );
+                SendMessageW(hwnd, WM_APP_AI_CONNECTED, 4242, 1);
+                pump_messages();
+                let auto_hidden_on_connect =
+                    verified_first && ai_consent::is_client_connected() && !ai_auth_code_revealed();
+                windows.push(inspect_window(ai_hw, "AiAuth2FA_Connected", scale_pct));
+
                 // Revoke -> session back to OFF cleanly
                 SendMessageW(ai_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_AIAUTH_BTN_REVOKE as usize), 0);
                 pump_messages();
-                let revoked_ok = !ai_consent::is_active();
+                let revoked_ok = !ai_consent::is_active() && !ai_consent::is_client_connected();
 
                 SendMessageW(ai_hw, WM_CLOSE, 0, 0);
                 pump_messages();
@@ -1259,10 +1274,12 @@ pub(super) fn run_ui_audit(
                     && initially_off
                     && act_enabled_after_chk
                     && activated_masked
+                    && revealed_ok
+                    && auto_hidden_on_connect
                     && revoked_ok
                     && ai_closed;
                 aiauth_detail = format!(
-                    "opened={ai_opened}, init_dis={act_initially_disabled}, init_off={initially_off}, en_after_chk={act_enabled_after_chk}, active_masked={activated_masked}, revoked={revoked_ok}, closed={ai_closed}"
+                    "opened={ai_opened}, init_dis={act_initially_disabled}, init_off={initially_off}, en_after_chk={act_enabled_after_chk}, active_masked={activated_masked}, revealed={revealed_ok}, auto_hidden_on_connect={auto_hidden_on_connect}, revoked={revoked_ok}, closed={ai_closed}"
                 );
             }
 
@@ -1333,6 +1350,12 @@ pub(super) fn run_ui_audit(
         let mut theme_detail = "Theme toggle not run".to_string();
         if eng_opened {
             let mut periods_ok = true;
+            let all_tabs = [
+                ID_ENG_TAB_DAILY,
+                ID_ENG_TAB_WEEKLY,
+                ID_ENG_TAB_MONTHLY,
+                ID_ENG_TAB_YEARLY,
+            ];
             for (tab_id, expected) in [
                 (ID_ENG_TAB_WEEKLY, crate::energy::EnergyPeriod::Weekly),
                 (ID_ENG_TAB_MONTHLY, crate::energy::EnergyPeriod::Monthly),
@@ -1340,9 +1363,58 @@ pub(super) fn run_ui_audit(
                 (ID_ENG_TAB_DAILY, crate::energy::EnergyPeriod::Daily),
             ] {
                 SendMessageW(eng_hw, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (tab_id as usize), 0);
+                let _ = RedrawWindow(
+                    eng_hw,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+                );
                 pump_messages();
                 if energy_active_period() != expected {
                     periods_ok = false;
+                }
+                // Pixel Oracle anti-regression guard for WS_CLIPCHILDREN stale tab buttons:
+                // verify that when the framebuffer is composited, EXACTLY 1 period tab is active blue.
+                let mut cr_eng = RECT::default();
+                GetClientRect(eng_hw, &mut cr_eng);
+                let ew = (cr_eng.right - cr_eng.left).max(1);
+                let eh = (cr_eng.bottom - cr_eng.top).max(1);
+                if let Ok(bgra) = capture_window_bgra(eng_hw, ew, eh, &[]) {
+                    let mut blue_tabs = 0usize;
+                    let mut active_is_blue = false;
+                    let mut any_lit = false;
+                    for tid in all_tabs {
+                        let h_tab = GetDlgItem(eng_hw, tid as i32);
+                        if h_tab.is_null() {
+                            continue;
+                        }
+                        let mut wr = RECT::default();
+                        GetWindowRect(h_tab, &mut wr);
+                        let mut tl = POINT { x: wr.left, y: wr.top };
+                        let mut br = POINT { x: wr.right, y: wr.bottom };
+                        ScreenToClient(eng_hw, &mut tl);
+                        ScreenToClient(eng_hw, &mut br);
+                        let stats = pixel_oracle::analyze_control_region(
+                            &bgra,
+                            ew,
+                            eh,
+                            [tl.x, tl.y, br.x, br.y],
+                            [15, 23, 42],
+                        );
+                        if stats.luma > 5.0 {
+                            any_lit = true;
+                        }
+                        let is_blue = stats.mean_rgb[2] > stats.mean_rgb[0].saturating_add(40);
+                        if is_blue {
+                            blue_tabs += 1;
+                            if tid == tab_id {
+                                active_is_blue = true;
+                            }
+                        }
+                    }
+                    if any_lit && (blue_tabs != 1 || !active_is_blue) {
+                        periods_ok = false;
+                    }
                 }
             }
             eng_tabs_ok = periods_ok;
@@ -1522,6 +1594,22 @@ pub(super) fn run_ui_audit(
         if !eng_pt.is_null() && IsWindow(eng_pt) != 0 {
             windows.push(inspect_window(eng_pt, "EnergyMonitor_PTBR", scale_pct));
             SendMessageW(eng_pt, WM_CLOSE, 0, 0);
+            pump_messages();
+        }
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_CLOUD_TOOLS as usize), 0);
+        pump_messages();
+        let ct_pt = G_CLOUD_TOOLS_HWND.load(Ordering::Acquire) as HWND;
+        if !ct_pt.is_null() && IsWindow(ct_pt) != 0 {
+            windows.push(inspect_window(ct_pt, "CloudTools_PTBR", scale_pct));
+            SendMessageW(ct_pt, WM_CLOSE, 0, 0);
+            pump_messages();
+        }
+        open_tray_flyout(hwnd);
+        pump_messages();
+        let fly_pt = G_FLYOUT_HWND.load(Ordering::Acquire) as HWND;
+        if !fly_pt.is_null() && IsWindow(fly_pt) != 0 {
+            windows.push(inspect_window(fly_pt, "TrayFlyout_PTBR", scale_pct));
+            close_tray_flyout();
             pump_messages();
         }
         i18n::set_active_lang(Lang::En);

@@ -552,11 +552,18 @@ pub(crate) fn handle_mcp_jsonrpc_message(
                     .or_else(|| msg.pointer("/params/arguments/_token"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
-                if let VerifyOutcome::Denied { error_code, message, .. } = sess.verify(presented) {
+                let (outcome, first_conn) = sess.verify_and_track(presented, None);
+                if let VerifyOutcome::Denied { error_code, message, .. } = outcome {
                     return Some(ok_resp(json!({
                         "isError": true,
                         "content": [{ "type": "text", "text": format!("[{error_code}] {message}") }]
                     })));
+                }
+                if first_conn {
+                    eprintln!(
+                        "[AI] MCP client authenticated & CONNECTED (tier={}, RAM-only 2FA session active).",
+                        tier.name()
+                    );
                 }
             }
             let tool_name = msg

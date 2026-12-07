@@ -196,7 +196,7 @@ pub(super) fn revoke_session_with_reason(main_hwnd: HWND, log_reason: &str) {
             refresh_ai_auth_window_state();
             let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
             if !ahw.is_null() && IsWindow(ahw) != 0 {
-                InvalidateRect(ahw, ptr::null(), 0);
+                invalidate_with_children(ahw);
             }
         }
     }
@@ -241,33 +241,60 @@ pub fn remaining_ttl_secs() -> Option<u64> {
         .and_then(|mut g| g.remaining_ttl_secs())
 }
 
-/// Returns the non-hideable UI badge text when an AI session is active (e.g. `"AI: LAB [14:32]"`).
+/// Returns `(is_connected, last_client_pid, commands_served)` for the active 2FA session.
+pub fn connection_info() -> (bool, Option<u32>, u64) {
+    ai_session()
+        .lock()
+        .map(|g| g.connection_info())
+        .unwrap_or((false, None, 0))
+}
+
+/// Returns `true` when at least one AI client has authenticated with the current 2FA code.
+pub fn is_client_connected() -> bool {
+    connection_info().0
+}
+
+/// Returns the non-hideable UI badge text when an AI session is active
+/// (e.g. `"AI: LAB [14:32]"` while waiting, `"● AI: LAB [14:32]"` once connected).
 pub fn banner_status() -> Option<(AiTier, String)> {
     let tier = current_tier();
     if tier == AiTier::Off {
         return None;
     }
+    let connected = is_client_connected();
+    let prefix = if connected { "● " } else { "" };
     let text = if let Some(rem) = remaining_ttl_secs() {
-        format!("{} [{:02}:{:02}]", tier.badge_short(), rem / 60, rem % 60)
+        format!("{prefix}{} [{:02}:{:02}]", tier.badge_short(), rem / 60, rem % 60)
     } else {
-        tier.badge_short().to_string()
+        format!("{prefix}{}", tier.badge_short())
     };
     Some((tier, text))
 }
 
-/// Verifies a presented 2FA code in constant time with 5-attempt automatic lockout.
-/// Returns `Ok(tier)` or `Err((error_code, msg, auto_revoked))`.
-pub fn verify_token_ct(presented: &str) -> Result<AiTier, (&'static str, String, bool)> {
-    let outcome = ai_session()
+/// Verifies a presented 2FA code in constant time with 5-attempt automatic lockout,
+/// returning `Ok((tier, first_connection, commands_served))`.
+pub fn verify_token_ct_with_pid(
+    presented: &str,
+    client_pid: Option<u32>,
+) -> Result<(AiTier, bool, u64), (&'static str, String, bool)> {
+    let (outcome, first_conn, cmds) = ai_session()
         .lock()
-        .map(|mut g| g.verify(presented))
-        .unwrap_or(VerifyOutcome::Denied {
-            error_code: "ERR_INTERNAL",
-            message: "AI session state lock poisoned.".to_string(),
-            auto_revoked: false,
-        });
+        .map(|mut g| {
+            let (out, first) = g.verify_and_track(presented, client_pid);
+            let cmds = g.connection_info().2;
+            (out, first, cmds)
+        })
+        .unwrap_or((
+            VerifyOutcome::Denied {
+                error_code: "ERR_INTERNAL",
+                message: "AI session state lock poisoned.".to_string(),
+                auto_revoked: false,
+            },
+            false,
+            0,
+        ));
     match outcome {
-        VerifyOutcome::Authorized(tier) => Ok(tier),
+        VerifyOutcome::Authorized(tier) => Ok((tier, first_conn, cmds)),
         VerifyOutcome::Denied {
             error_code,
             message,
@@ -279,6 +306,13 @@ pub fn verify_token_ct(presented: &str) -> Result<AiTier, (&'static str, String,
             Err((error_code, message, auto_revoked))
         }
     }
+}
+
+/// Verifies a presented 2FA code in constant time with 5-attempt automatic lockout.
+/// Returns `Ok(tier)` or `Err((error_code, msg, auto_revoked))`.
+#[allow(dead_code)]
+pub fn verify_token_ct(presented: &str) -> Result<AiTier, (&'static str, String, bool)> {
+    verify_token_ct_with_pid(presented, None).map(|(tier, _, _)| tier)
 }
 
 fn is_light_control_ctrl_id(id: u16) -> bool {
@@ -330,12 +364,14 @@ fn is_destructive_or_secret_ctrl_id(id: u16) -> bool {
             | ID_CLOUD_ACC_ID
             | ID_CLOUD_SECRET
             | ID_ADV_PWD
+            | ID_ABOUT_BTN_AI_AUTH
             | ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_BTN_REVOKE
     )
 }
 
 /// Authorizes an agent bridge action against the active [`AiTier`].
-/// Hard-blocks any remote manipulation of the human-only 2FA consent dialog (`ai_auth`) even in `UNRESTRICTED`!
+/// Hard-blocks any remote manipulation of the human-only 2FA consent dialog (`ai_auth`) or
+/// its launcher button (`ID_ABOUT_BTN_AI_AUTH`) even in `UNRESTRICTED`!
 pub fn authorize_action(
     tier: AiTier,
     action: &str,
@@ -345,7 +381,10 @@ pub fn authorize_action(
     // Hard security invariant: NO AI tier (not even UNRESTRICTED) may inspect, open, click,
     // or manipulate the human-only 2FA consent window or its controls.
     if window.eq_ignore_ascii_case("ai_auth")
-        || ctrl_id.is_some_and(|id| (ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_BTN_REVOKE).contains(&id))
+        || ctrl_id.is_some_and(|id| {
+            id == ID_ABOUT_BTN_AI_AUTH
+                || (ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_BTN_REVOKE).contains(&id)
+        })
     {
         return Err((
             "ERR_HUMAN_ONLY",
@@ -441,6 +480,11 @@ mod tests {
         );
         assert_eq!(
             authorize_action(AiTier::Unrestricted, "click", Some(ID_AIAUTH_BTN_REVEAL), "main").unwrap_err().0,
+            "ERR_HUMAN_ONLY"
+        );
+        // Launcher button ID 368 in About & Options is also strictly human-only (prevents cooldown bypass!)
+        assert_eq!(
+            authorize_action(AiTier::Unrestricted, "click", Some(ID_ABOUT_BTN_AI_AUTH), "about").unwrap_err().0,
             "ERR_HUMAN_ONLY"
         );
 

@@ -308,7 +308,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 add_tooltip(h_tip, hwnd, h_btn_help, "Open Quick Guide (LAN, Cloud QR, Tuya Dev, BLE, Multi-Bulb Dashboard, System Tray, shortcuts & DPs).");
                 add_tooltip(h_tip, hwnd, h_btn_energy_info, "Open Energy Monitor (Daily/Weekly/Monthly/Yearly charts + configurable currency cost — can be paused inside) & Bulb Technical Info.");
                 add_tooltip(h_tip, hwnd, h_btn_cloud_tools, "Open Cloud Tools (Smart Life Tap-to-Run Scenes, Cloud-Lock LAN-only privacy freeze, bidirectional Cloud Rename, Offline State Queue & Forensic Insights).");
-                add_tooltip(h_tip, hwnd, h_home_refresh, "Read live ON/OFF state, brightness & color of ALL configured bulbs in parallel.");
+                add_tooltip(h_tip, hwnd, h_home_refresh, "Read live ON/OFF state, brightness & color of ALL configured bulbs in parallel. In Via: LAN, also listens for new LAN bulbs & DHCP IP updates automatically!");
                 add_tooltip(h_tip, hwnd, h_home_scan, "Discover bulbs on local Wi-Fi (Cloud/BLE MAC Layer-2 ARP + UDP 6666/6667/7000 + parallel TCP 6668 port probe).");
                 add_tooltip(h_tip, hwnd, h_ip, "Local LAN IP (optional :port, default 6668). Auto-discovered via [Scan LAN], [Cloud / QR Setup], or [Sync Specs]!");
                 add_tooltip(h_tip, hwnd, h_home_cloud, "Configure free Tuya Developer OpenAPI keys (BYOK) or BYOC QR Login and fetch all bulbs from your account.");
@@ -719,6 +719,54 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 "[AI] Session TTL expired — bridge automatically closed & RAM code zeroized."
             };
             ai_consent::revoke_session_with_reason(hwnd, reason);
+            0
+        }
+        WM_APP_AI_CONNECTED => {
+            let client_pid = wparam as u32;
+            let first_conn = lparam != 0;
+            if first_conn {
+                ai_auth_on_client_connected();
+                let tier = ai_consent::current_tier();
+                let pid_lbl = if client_pid != 0 {
+                    format!("PID {client_pid}")
+                } else {
+                    "local".to_string()
+                };
+                let log_msg = format!(
+                    "[AI] Client CONNECTED ({pid_lbl}, tier={}) — 2FA code auto-hidden for safety.",
+                    tier.code_name()
+                );
+                let upd = UI.with(|c| c.borrow_mut().as_mut().map(|s| s.push_log(log_msg)));
+                if let Some((hl, txt)) = upd {
+                    sync_log_control(hl, &txt);
+                }
+                let (b_title, b_body) = if i18n::active_lang() == Lang::PtBr {
+                    (
+                        "SmartBulb-LAN — IA Conectada",
+                        format!(
+                            "Cliente autenticado ({pid_lbl} · {}). Código 2FA ocultado automaticamente. Clique em Revogar para encerrar.",
+                            tier.badge_short()
+                        ),
+                    )
+                } else {
+                    (
+                        "SmartBulb-LAN — AI Connected",
+                        format!(
+                            "Client authenticated ({pid_lbl} · {}). 2FA code auto-hidden. Click Revoke anytime to disconnect.",
+                            tier.badge_short()
+                        ),
+                    )
+                };
+                tray_show_info_balloon(hwnd, b_title, &b_body);
+            } else {
+                refresh_ai_auth_window_state();
+            }
+            InvalidateRect(hwnd, ptr::null(), 0);
+            let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
+            if !ahw.is_null() && IsWindow(ahw) != 0 {
+                invalidate_with_children(ahw);
+            }
+            tray_sync_from_state(hwnd);
             0
         }
         WM_APP_LIVE_SYNC => {

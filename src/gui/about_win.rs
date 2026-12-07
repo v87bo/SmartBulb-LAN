@@ -179,7 +179,11 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 f_mono,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
-            let scale_str = format!("Display Scale: {}% (Per-Monitor DPI v2)  |  Copyright (c) 2026 Jaefferson Queiroz", p);
+            let scale_str = format!(
+                "{} {}% (Per-Monitor DPI v2)  |  Copyright (c) 2026 Jaefferson Queiroz",
+                t(TextKey::AboutDisplayScalePrefix),
+                p
+            );
             draw_text(
                 hdc,
                 &scale_str,
@@ -285,7 +289,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                             if let Some((hl, txt)) = log_upd {
                                 sync_log_control(hl, &txt);
                             }
-                            InvalidateRect(hwnd, ptr::null(), 0);
+                            invalidate_with_children(hwnd);
                         }
                     }
                     ID_ABOUT_BTN_STARTUP => {
@@ -300,7 +304,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                             if let Some((hl, txt)) = log_upd {
                                 sync_log_control(hl, &txt);
                             }
-                            InvalidateRect(hwnd, ptr::null(), 0);
+                            invalidate_with_children(hwnd);
                         }
                     }
                     ID_ABOUT_BTN_DIAG => {

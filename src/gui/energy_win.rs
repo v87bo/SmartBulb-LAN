@@ -503,7 +503,7 @@ pub(super) unsafe fn eng_sync_monitor_controls(hwnd: HWND) {
             let _ = KillTimer(hwnd, ID_TIMER_ENG_TICK);
         }
     }
-    InvalidateRect(hwnd, ptr::null(), 0);
+    invalidate_with_children(hwnd);
 }
 
 unsafe fn eng_set_busy(hwnd: HWND, busy: bool) {
@@ -522,7 +522,7 @@ unsafe fn eng_set_busy(hwnd: HWND, busy: bool) {
     if !h_ref.is_null() {
         EnableWindow(h_ref, if busy { 0 } else { 1 });
     }
-    InvalidateRect(hwnd, ptr::null(), 0);
+    invalidate_with_children(hwnd);
 }
 
 unsafe fn paint_energy_window(hwnd: HWND) {
@@ -612,7 +612,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
                     tariff,
                     currency,
                     sum_w,
-                    format!("{on_cnt}/{} bulbs ON", st.cfg.bulbs.len()),
+                    format!("{on_cnt}/{} {}", st.cfg.bulbs.len(), t(TextKey::EngBulbsOnSuffix)),
                     false,
                     mon_on,
                 )
@@ -649,10 +649,15 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         } else {
             col_muted()
         };
-        (format!("{live_watts:.2} W"), truncate_chars(&live_sub, 24), c)
+        let loc_sub = if i18n::active_lang() == Lang::PtBr {
+            live_sub.replace("Calibrated", t(TextKey::EngCalibratedPrefix))
+        } else {
+            live_sub.clone()
+        };
+        (format!("{live_watts:.2} W"), truncate_chars(&loc_sub, 24), c)
     };
     let proj_sub = if mon_enabled {
-        format!("Now: {}/h", fmt_cost_small(cost_per_hour, &currency))
+        format!("{} {}/h", t(TextKey::EngNowPrefix), fmt_cost_small(cost_per_hour, &currency))
     } else {
         t(TextKey::EngDiskPaused).to_string()
     };
@@ -681,7 +686,7 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         ),
         (
             t(TextKey::EngKpiMonthlyEst),
-            format!("{}/mo", fmt_cost(series.projected_monthly_cost_brl, &currency)),
+            format!("{}{}", fmt_cost(series.projected_monthly_cost_brl, &currency), t(TextKey::EngPerMonthSuffix)),
             proj_sub,
             col_amber(),
         ),
@@ -729,7 +734,13 @@ unsafe fn paint_energy_window(hwnd: HWND) {
     // CARD 2: BAR CHART — DAILY / WEEKLY / MONTHLY / YEARLY (180..414)
     // =========================================================================
     draw_round_box(mem_dc, RECT { left: s(16), top: s(180), right: cw - s(16), bottom: s(414) }, col_card(), col_border(), rad);
-    let chart_title = format!("{} — {}", t(TextKey::EngSecChartPrefix), series.period_title.to_uppercase());
+    let period_lbl = match period {
+        EnergyPeriod::Daily => t(TextKey::EngPeriodDailyTitle),
+        EnergyPeriod::Weekly => t(TextKey::EngPeriodWeeklyTitle),
+        EnergyPeriod::Monthly => t(TextKey::EngPeriodMonthlyTitle),
+        EnergyPeriod::Yearly => t(TextKey::EngPeriodYearlyTitle),
+    };
+    let chart_title = format!("{} — {period_lbl}", t(TextKey::EngSecChartPrefix));
     draw_text(
         mem_dc,
         &chart_title,
@@ -738,15 +749,18 @@ unsafe fn paint_energy_window(hwnd: HWND) {
         f_bold,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
     );
-    let busy_tag = if G_ENG_BUSY.load(Ordering::Acquire) { " [Syncing...]" } else { "" };
+    let busy_tag = if G_ENG_BUSY.load(Ordering::Acquire) { " [...]" } else { "" };
     let chart_sum = if !mon_enabled {
         format!(
-            "Monitoring paused (0 disk writes)  |  History: {:.3} kWh",
+            "{}  |  {} {:.3} kWh",
+            t(TextKey::EngPausedChartPrefix),
+            t(TextKey::EngHistoryPrefix),
             series.total_kwh
         )
     } else {
         format!(
-            "Peak: {}  |  Total: {:.3} kWh ({}){}",
+            "{} {}  |  Total: {:.3} kWh ({}){}",
+            t(TextKey::EngPeakPrefix),
             fmt_wh_axis(series.peak_wh),
             series.total_kwh,
             fmt_cost(series.total_cost_brl, &currency),
@@ -1120,19 +1134,19 @@ unsafe extern "system" fn energy_wnd_proc(
             match id {
                 ID_ENG_TAB_DAILY => {
                     set_energy_period(EnergyPeriod::Daily);
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    invalidate_with_children(hwnd);
                 }
                 ID_ENG_TAB_WEEKLY => {
                     set_energy_period(EnergyPeriod::Weekly);
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    invalidate_with_children(hwnd);
                 }
                 ID_ENG_TAB_MONTHLY => {
                     set_energy_period(EnergyPeriod::Monthly);
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    invalidate_with_children(hwnd);
                 }
                 ID_ENG_TAB_YEARLY => {
                     set_energy_period(EnergyPeriod::Yearly);
-                    InvalidateRect(hwnd, ptr::null(), 0);
+                    invalidate_with_children(hwnd);
                 }
                 ID_ENG_BTN_TOGGLE_MON => {
                     let upd = UI.with(|cell| {

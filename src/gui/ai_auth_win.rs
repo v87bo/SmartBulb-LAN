@@ -38,6 +38,13 @@ pub(super) fn ai_auth_code_revealed() -> bool {
     G_AIAUTH_REVEALED.load(Ordering::Acquire)
 }
 
+/// Immediately auto-hides the plaintext 2FA code as soon as an AI client authenticates
+/// and repaints the 2FA dialog so the user sees the live green CONNECTED banner right away.
+pub(super) unsafe fn ai_auth_on_client_connected() {
+    G_AIAUTH_REVEALED.store(false, Ordering::Release);
+    refresh_ai_auth_window_state();
+}
+
 unsafe fn selected_tier_from_combo() -> AiTier {
     let hc = G_AIAUTH_TIER_CMB.load(Ordering::Acquire) as HWND;
     if hc.is_null() || IsWindow(hc) == 0 {
@@ -277,6 +284,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             let is_high_risk = sel_tier.is_high_risk();
             let active = ai_consent::is_active();
             let revealed = G_AIAUTH_REVEALED.load(Ordering::Acquire);
+            let (connected, conn_pid, conn_cmds) = ai_consent::connection_info();
 
             // Card 1: Responsibility & Capability Level (14..278)
             let card1 = RECT { left: s(16), top: s(14), right: cr.right - s(16), bottom: s(278) };
@@ -346,25 +354,61 @@ unsafe extern "system" fn ai_auth_wnd_proc(
 
             // Card 2: Ephemeral 2FA Session Code (286..470)
             let card2 = RECT { left: s(16), top: s(286), right: cr.right - s(16), bottom: s(470) };
-            draw_round_box(hdc, card2, col_card(), col_border(), rad);
+            let card2_bd = if active && connected { col_green() } else { col_border() };
+            draw_round_box(hdc, card2, col_card(), card2_bd, rad);
             draw_text(
                 hdc,
                 t(TextKey::AiAuthCardCode),
                 RECT { left: s(28), top: s(293), right: cr.right - s(28), bottom: s(313) },
-                col_blue(),
+                if active && connected { col_green() } else { col_blue() },
                 f_bold,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
 
             let code_box = RECT { left: s(28), top: s(320), right: cr.right - s(28), bottom: s(376) };
+            let box_bg = if active && connected && !revealed {
+                col_green_bg()
+            } else {
+                col_input_bg()
+            };
             let box_bd = if active {
-                if revealed { col_green() } else { col_amber() }
+                if connected || revealed { col_green() } else { col_amber() }
             } else {
                 col_border()
             };
-            draw_round_box(hdc, code_box, col_input_bg(), box_bd, s(8));
-            G_AUDIT_DRAW_BG.store(col_input_bg(), Ordering::Relaxed);
-            if active {
+            draw_round_box(hdc, code_box, box_bg, box_bd, s(8));
+            G_AUDIT_DRAW_BG.store(box_bg, Ordering::Relaxed);
+            if active && connected && !revealed {
+                let pid_str = conn_pid
+                    .map(|id| format!("PID {id}"))
+                    .unwrap_or_else(|| "local".to_string());
+                let conn_title = if i18n::active_lang() == Lang::PtBr {
+                    format!("● IA CONECTADA ({pid_str} · {conn_cmds} cmd)")
+                } else {
+                    format!("● AI CONNECTED ({pid_str} · {conn_cmds} cmd)")
+                };
+                let conn_sub = if i18n::active_lang() == Lang::PtBr {
+                    format!("Código ocultado por segurança ({})", masked_2fa_code())
+                } else {
+                    format!("Code auto-hidden for safety ({})", masked_2fa_code())
+                };
+                draw_text(
+                    hdc,
+                    &conn_title,
+                    RECT { left: code_box.left + s(8), top: code_box.top + s(6), right: code_box.right - s(8), bottom: code_box.top + s(30) },
+                    col_green(),
+                    f_bold,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+                draw_text(
+                    hdc,
+                    &conn_sub,
+                    RECT { left: code_box.left + s(8), top: code_box.top + s(30), right: code_box.right - s(8), bottom: code_box.bottom - s(4) },
+                    col_text(),
+                    f_ui,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            } else if active {
                 let disp = if revealed {
                     ai_consent::current_code_for_owner().unwrap_or_else(|| masked_2fa_code().to_string())
                 } else {
@@ -395,16 +439,27 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             }
 
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-            let hint_txt = if !active || !revealed {
-                t(TextKey::AiAuthCodeHiddenHint)
+            let hint_owned: String;
+            let (hint_txt, hint_col) = if active && connected {
+                let pid_str = conn_pid
+                    .map(|id| format!("PID {id}"))
+                    .unwrap_or_else(|| "local".to_string());
+                hint_owned = if i18n::active_lang() == Lang::PtBr {
+                    format!("Sessão em uso ({pid_str} · {conn_cmds} cmd) — clique [Revogar Agora] para encerrar.")
+                } else {
+                    format!("Live AI session ({pid_str} · {conn_cmds} cmd) — click [Revoke Now] anytime to stop.")
+                };
+                (hint_owned.as_str(), col_green())
+            } else if !active || !revealed {
+                (t(TextKey::AiAuthCodeHiddenHint), col_muted())
             } else {
-                t(TextKey::AiAuthCodeVisibleHint)
+                (t(TextKey::AiAuthCodeVisibleHint), col_muted())
             };
             draw_text(
                 hdc,
                 hint_txt,
                 RECT { left: s(28), top: s(382), right: cr.right - s(28), bottom: s(408) },
-                col_muted(),
+                hint_col,
                 f_ui,
                 DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
@@ -446,7 +501,7 @@ unsafe extern "system" fn ai_auth_wnd_proc(
                             refresh_ai_auth_window_state();
                             let ahw = G_ABOUT_HWND.load(Ordering::Acquire) as HWND;
                             if !ahw.is_null() && IsWindow(ahw) != 0 {
-                                InvalidateRect(ahw, ptr::null(), 0);
+                                invalidate_with_children(ahw);
                             }
                         }
                     }

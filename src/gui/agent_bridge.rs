@@ -246,7 +246,10 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                 match serde_json::from_str::<Value>(trimmed) {
                     Ok(v) => {
                         let token = v["token"].as_str().unwrap_or("");
-                        match ai_consent::verify_token_ct(token) {
+                        match ai_consent::verify_token_ct_with_pid(
+                            token,
+                            (client_pid != 0).then_some(client_pid),
+                        ) {
                             Err((code, msg, auto_revoked)) => {
                                 crate::trace::record_span(
                                     0,
@@ -269,7 +272,21 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                                 }
                                 json!({ "ok": false, "error_code": code, "error": msg, "client_pid": client_pid })
                             }
-                            Ok(tier) => {
+                            Ok((tier, first_conn, _cmds)) => {
+                                let hw = hwnd_raw as HWND;
+                                if !hw.is_null()
+                                    && unsafe { IsWindow(hw) } != 0
+                                    && (first_conn || G_AI_AUTH_HWND.load(Ordering::Acquire) != 0)
+                                {
+                                    unsafe {
+                                        let _ = PostMessageW(
+                                            hw,
+                                            WM_APP_AI_CONNECTED,
+                                            client_pid as WPARAM,
+                                            if first_conn { 1 } else { 0 },
+                                        );
+                                    }
+                                }
                                 let action = v["action"].as_str().unwrap_or("").trim().to_ascii_lowercase();
                                 let win_name = v["window"].as_str().unwrap_or("main");
                                 crate::trace::record_span(
@@ -672,11 +689,15 @@ unsafe fn collect_window_controls(parent: HWND) -> Vec<LiveControlInfo> {
         };
 
         let (name, value) = if class.eq_ignore_ascii_case("Button") {
-            let lbl = button_style(id).1;
-            let disp = if raw_txt.is_empty() || lbl != "Action" {
-                lbl.to_string()
+            let disp = if let Some(dyn_lbl) = dynamic_button_label(id) {
+                dyn_lbl
             } else {
-                raw_txt.clone()
+                let lbl = button_style(id).1;
+                if raw_txt.is_empty() || lbl != "Action" {
+                    lbl.to_string()
+                } else {
+                    raw_txt.clone()
+                }
             };
             (disp, String::new())
         } else if class.eq_ignore_ascii_case("msctls_trackbar32") {
@@ -1348,7 +1369,7 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                             .iter()
                             .rev()
                             .take(8)
-                            .cloned()
+                            .map(|line| redact_diagnostics_text(line))
                             .collect::<Vec<_>>()
                             .into_iter()
                             .rev()

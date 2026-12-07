@@ -223,7 +223,7 @@ unsafe fn ct_set_status(hwnd: HWND, text: &str, busy: bool) {
             EnableWindow(ch, if busy { 0 } else { 1 });
         }
     }
-    InvalidateRect(hwnd, ptr::null(), 0);
+    invalidate_with_children(hwnd);
 }
 
 unsafe fn ct_selected_bulb_index() -> usize {
@@ -375,14 +375,20 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     let busy = G_CT_BUSY.load(Ordering::Acquire);
     let status_txt = ct_status_text()
         .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| "READY".to_string());
+        .map(|g| {
+            if g.as_str() == "READY — SELECT A TOOL BELOW" {
+                t(TextKey::CtStatusReady).to_string()
+            } else {
+                g.clone()
+            }
+        })
+        .unwrap_or_else(|_| t(TextKey::CtStatusReady).to_string());
 
     // Header bar
     G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
     draw_text(
         mem_dc,
-        "Target Bulb:",
+        t(TextKey::CtTargetBulb),
         RECT { left: s(16), top: s(12), right: s(102), bottom: s(38) },
         col_muted(),
         f_bold,
@@ -408,7 +414,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
     draw_text(
         mem_dc,
-        "1. SMART LIFE TAP-TO-RUN SCENES (CLOUD QR — WHOLE-HOME ROUTINES)",
+        t(TextKey::CtCard1Title),
         RECT { left: s(28), top: s(49), right: cw - s(28), bottom: s(68) },
         col_blue(),
         f_bold,
@@ -416,7 +422,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "Scene:",
+        t(TextKey::CtCard1Scene),
         RECT { left: s(158), top: s(70), right: s(206), bottom: s(98) },
         col_muted(),
         f_ui,
@@ -424,7 +430,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "Lists & triggers Smart Life / Tuya Smart Tap-to-Run automations across all home devices.",
+        t(TextKey::CtCard1Hint),
         RECT { left: s(28), top: s(102), right: cw - s(28), bottom: s(120) },
         col_muted(),
         f_ui,
@@ -435,7 +441,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(130), right: cw - s(16), bottom: s(226) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "2. CLOUD-LOCK (LAN-ONLY PRIVACY) & CLOUD RENAME (TUYA DEVELOPER)",
+        t(TextKey::CtCard2Title),
         RECT { left: s(28), top: s(133), right: cw - s(28), bottom: s(152) },
         col_blue(),
         f_bold,
@@ -443,7 +449,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "Blocks app/Alexa while LAN keeps working",
+        t(TextKey::CtCard2Hint),
         RECT { left: s(500), top: s(154), right: cw - s(28), bottom: s(182) },
         col_muted(),
         f_ui,
@@ -451,7 +457,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "New Name:",
+        t(TextKey::CtCard2NewName),
         RECT { left: s(28), top: s(190), right: s(108), bottom: s(218) },
         col_muted(),
         f_ui,
@@ -462,7 +468,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(232), right: cw - s(16), bottom: s(322) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "3. OFFLINE STATE QUEUE (THING SHADOW DESIRED — APPLIES ON POWER RETURN)",
+        t(TextKey::CtCard3Title),
         RECT { left: s(28), top: s(235), right: cw - s(28), bottom: s(254) },
         col_blue(),
         f_bold,
@@ -470,7 +476,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "State:",
+        t(TextKey::CtCard3State),
         RECT { left: s(28), top: s(258), right: s(72), bottom: s(286) },
         col_muted(),
         f_ui,
@@ -486,7 +492,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "When a wall-switched-off bulb regains power/Wi-Fi, Tuya Cloud applies this state automatically.",
+        t(TextKey::CtCard3Hint),
         RECT { left: s(28), top: s(292), right: cw - s(28), bottom: s(314) },
         col_muted(),
         f_ui,
@@ -497,7 +503,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(328), right: cw - s(16), bottom: s(388) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "4. CLOUD PULSE / OMNIPULSE v2 (LIVE SYNC, CRDT & LATENCY PROBE)",
+        t(TextKey::CtCard4Title),
         RECT { left: s(28), top: s(331), right: cw - s(28), bottom: s(350) },
         col_blue(),
         f_bold,
@@ -532,7 +538,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     draw_round_box(mem_dc, RECT { left: s(16), top: s(394), right: cw - s(16), bottom: ch - s(12) }, col_card(), col_border(), rad);
     draw_text(
         mem_dc,
-        "5. FORENSIC INSIGHTS & LIVE DIAGNOSTIC OUTPUT",
+        t(TextKey::CtCard5Title),
         RECT { left: s(28), top: s(397), right: cw - s(28), bottom: s(416) },
         col_green(),
         f_bold,
@@ -540,7 +546,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "Window:",
+        t(TextKey::CtCard5Window),
         RECT { left: s(28), top: s(420), right: s(86), bottom: s(448) },
         col_muted(),
         f_ui,
@@ -548,7 +554,7 @@ unsafe fn paint_cloud_tools(hwnd: HWND) {
     );
     draw_text(
         mem_dc,
-        "RSSI, ON hours, outages, hidden DPs & Pulse probe",
+        t(TextKey::CtCard5Hint),
         RECT { left: s(446), top: s(420), right: cw - s(28), bottom: s(448) },
         col_muted(),
         f_ui,
@@ -1369,7 +1375,7 @@ pub(super) unsafe fn open_cloud_tools_window(owner: HWND) {
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     let real_owner = resolve_main_owner(owner);
     let (x, y, win_w, win_h) = subwindow_centered_rect(real_owner, CT_BASE_W, CT_BASE_H, style);
-    let title = to_wide("Cloud Tools — Scenes, Privacy Lock, OmniPulse v2 & Insights");
+    let title = to_wide(t(TextKey::CtWinTitle));
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),

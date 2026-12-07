@@ -554,6 +554,41 @@ pub fn scan_tcp_6668_subnet() -> Vec<String> {
     scan_tcp_6668_subnets_with_hints(&[])
 }
 
+/// Fast passive UDP broadcast listener (`6666`, `6667`, `7000`) for `duration_ms` milliseconds.
+/// Zero TCP probes and zero disruption to warm pooled TCP `6668` sessions — ideal for running
+/// concurrently during Tela 1 `Refresh All` in `Via: LAN` mode.
+pub fn listen_udp_lan_broadcasts(duration_ms: u64) -> Vec<DiscoveredLanDevice> {
+    let mut sockets: Vec<(u16, UdpSocket)> = Vec::new();
+    for port in [6666u16, 6667u16, 7000u16] {
+        if let Ok(sock) = UdpSocket::bind(("0.0.0.0", port)) {
+            let _ = sock.set_nonblocking(true);
+            sockets.push((port, sock));
+        }
+    }
+    let mut found: HashMap<String, DiscoveredLanDevice> = HashMap::new();
+    if duration_ms > 0 && !sockets.is_empty() {
+        let deadline = Instant::now() + Duration::from_millis(duration_ms.clamp(250, 5_000));
+        let mut buf = [0u8; 4096];
+        while Instant::now() < deadline {
+            for (port, sock) in &sockets {
+                while let Ok((n, addr)) = sock.recv_from(&mut buf) {
+                    let src_ip = addr.ip().to_string();
+                    if src_ip == "127.0.0.1" {
+                        continue;
+                    }
+                    if let Some(dev) = decode_udp_broadcast(&buf[..n], *port, &src_ip) {
+                        found.insert(dev.ip.clone(), dev);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let mut out: Vec<DiscoveredLanDevice> = found.into_values().collect();
+    out.sort_by(|a, b| a.ip.cmp(&b.ip));
+    out
+}
+
 pub fn discover_lan_devices(duration_secs: u64) -> Vec<DiscoveredLanDevice> {
     discover_lan_devices_multi(duration_secs, &[], &[])
 }

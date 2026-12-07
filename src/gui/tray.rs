@@ -532,6 +532,35 @@ pub(super) unsafe fn tray_hide_window(hwnd: HWND, show_hint: bool) -> bool {
     true
 }
 
+pub(super) unsafe fn tray_show_info_balloon(hwnd: HWND, title: &str, body: &str) {
+    if G_AUDIT_MODE.load(Ordering::Relaxed)
+        || hwnd.is_null()
+        || !G_TRAY_INSTALLED.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let (icon_on, _) = ensure_tray_icons();
+    let (b_on, _) = ensure_balloon_icons();
+    let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+    nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as DWORD;
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ICON_UID;
+    nid.uFlags = NIF_ICON | NIF_INFO;
+    nid.hIcon = icon_on;
+    nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+    nid.hBalloonIcon = b_on;
+    fill_wide_fixed(&mut nid.szInfoTitle, title);
+    fill_wide_fixed(&mut nid.szInfo, body);
+    if Shell_NotifyIconW(NIM_MODIFY, &nid) == 0 {
+        nid.dwInfoFlags = 0;
+        nid.hBalloonIcon = ptr::null_mut();
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    if let Ok(mut last) = last_tray_state().lock() {
+        *last = None;
+    }
+}
+
 pub(super) unsafe fn tray_show_window(hwnd: HWND) {
     close_tray_flyout();
     if hwnd.is_null() || IsWindow(hwnd) == 0 {
