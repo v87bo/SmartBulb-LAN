@@ -17,6 +17,35 @@ use std::time::SystemTime;
 use zeroize::Zeroize;
 
 const MAX_DEBUG_LOG_BYTES: u64 = 1_048_576;
+/// V6: Hard ceiling on config / imported backup JSON size (4 MiB) to prevent OOM DoS.
+pub const MAX_CONFIG_FILE_BYTES: u64 = 4 * 1024 * 1024;
+/// V6: Hard ceiling on bulb entries loaded from an imported JSON file.
+pub const MAX_CONFIG_BULBS: usize = 256;
+
+fn reject_symlink_path(target: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "Refused to write through symlink/reparse point: {}",
+                target.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_bounded_config_text(p: &Path) -> Result<String, String> {
+    let meta = std::fs::metadata(p).map_err(|e| format!("Failed to inspect {}: {e}", p.display()))?;
+    if meta.len() > MAX_CONFIG_FILE_BYTES {
+        return Err(format!(
+            "Refused to load {}: file size ({} bytes) exceeds {} byte safety limit.",
+            p.display(),
+            meta.len(),
+            MAX_CONFIG_FILE_BYTES
+        ));
+    }
+    std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))
+}
 
 static CONFIG_WRITE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -27,6 +56,7 @@ fn config_write_lock() -> &'static Mutex<()> {
 
 pub(crate) fn atomic_write_file(target: &Path, content: &[u8]) -> Result<(), String> {
     use std::io::Write;
+    reject_symlink_path(target)?;
     let _write_guard = config_write_lock()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -111,11 +141,13 @@ fn file_stat_sig(p: &Path) -> Option<(u64, Option<SystemTime>)> {
 }
 
 pub fn try_load_config_from_path(p: &Path) -> Result<AppConfig, String> {
-    let text =
-        std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
+    let text = read_bounded_config_text(p)?;
     let clean = text.trim_start_matches('\u{FEFF}');
     let mut cfg: AppConfig = serde_json::from_str(clean)
         .map_err(|e| format!("Invalid config JSON in {}: {e}", p.display()))?;
+    if cfg.bulbs.len() > MAX_CONFIG_BULBS {
+        cfg.bulbs.truncate(MAX_CONFIG_BULBS);
+    }
     let needs_migration = config_needs_secret_migration(&cfg);
     unprotect_config_secrets_in_memory(&mut cfg);
     if let Ok(mut cache) = saved_config_cache().lock() {
@@ -283,6 +315,13 @@ fn parse_and_validate_config_value(p: &Path, val: Value) -> Result<AppConfig, St
     }
     let mut cfg: AppConfig = serde_json::from_value(val)
         .map_err(|e| format!("Failed to parse SmartBulb-LAN config: {e}"))?;
+    if cfg.bulbs.len() > MAX_CONFIG_BULBS {
+        return Err(format!(
+            "Config file {} contains {} bulbs (max {MAX_CONFIG_BULBS} permitted).",
+            p.display(),
+            cfg.bulbs.len()
+        ));
+    }
     unprotect_config_secrets_in_memory(&mut cfg);
     Ok(cfg)
 }
@@ -293,8 +332,7 @@ pub fn import_config_with_passphrase(
     p: &Path,
     passphrase: Option<&str>,
 ) -> Result<AppConfig, String> {
-    let text =
-        std::fs::read_to_string(p).map_err(|e| format!("Failed to read {}: {e}", p.display()))?;
+    let text = read_bounded_config_text(p)?;
     let clean = text.trim_start_matches('\u{FEFF}');
     let val: Value = serde_json::from_str(clean)
         .map_err(|e| format!("Invalid JSON in {}: {e}", p.display()))?;
@@ -376,5 +414,36 @@ pub fn append_debug_log(lines: &[String]) {
         for line in lines {
             let _ = writeln!(f, "[{ts}] {line}");
         }
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn test_v6_config_loader_rejects_oversized_files_and_excessive_bulbs() {
+        let dir = std::env::temp_dir().join(format!("smartbulb_v6_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. Oversized (> 4 MiB) file MUST fail closed before reading into RAM
+        let big = dir.join("oversized.json");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_CONFIG_FILE_BYTES + 1024).unwrap();
+        drop(f);
+        let err = import_config_from_path(&big).unwrap_err();
+        assert!(err.contains("safety limit"), "Expected size limit error, got: {err}");
+
+        // 2. JSON with > MAX_CONFIG_BULBS entries MUST be rejected on import
+        let mut bulbs = Vec::new();
+        for i in 0..(MAX_CONFIG_BULBS + 5) {
+            bulbs.push(serde_json::json!({ "name": format!("B{i}") }));
+        }
+        let many = dir.join("many_bulbs.json");
+        std::fs::write(&many, serde_json::json!({ "bulbs": bulbs }).to_string()).unwrap();
+        let err2 = import_config_from_path(&many).unwrap_err();
+        assert!(err2.contains("max 256"), "Expected bulb cap error, got: {err2}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

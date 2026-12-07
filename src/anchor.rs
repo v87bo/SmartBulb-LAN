@@ -25,7 +25,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
@@ -34,7 +34,14 @@ use subtle::ConstantTimeEq;
 
 const MAX_EVENT_RING: usize = 128;
 const MAX_CONCURRENT_CLIENTS: usize = 16;
+/// V7: Per-peer-IP concurrency cap to prevent single-host SSE slot exhaustion.
+const MAX_CLIENTS_PER_IP: usize = 4;
 const MAX_HTTP_REQ_BYTES: usize = 8 * 1024;
+/// V7: Maximum HTTP headers accepted per request.
+const MAX_HTTP_HEADERS: usize = 32;
+/// V7: Consecutive 401 auth failures per IP before temporary 60s lockout.
+const MAX_AUTH_FAILURES_PER_IP: u8 = 10;
+const AUTH_BAN_SECS: u64 = 60;
 
 #[derive(Clone, Debug)]
 pub struct AnchorEvent {
@@ -114,11 +121,18 @@ impl AnchorState {
     }
 }
 
+#[derive(Default)]
+struct AnchorPeerLimits {
+    active_by_ip: HashMap<IpAddr, usize>,
+    auth_failures: HashMap<IpAddr, (u8, Option<Instant>)>,
+}
+
 /// Thread-safe state hub shared between LAN bulb watchers and HTTP/SSE Anchor listeners.
 pub struct AnchorHub {
     state: Mutex<AnchorState>,
     notify: Condvar,
     active_clients: AtomicUsize,
+    peer_limits: Mutex<AnchorPeerLimits>,
 }
 
 impl Default for AnchorHub {
@@ -133,6 +147,67 @@ impl AnchorHub {
             state: Mutex::new(AnchorState::default()),
             notify: Condvar::new(),
             active_clients: AtomicUsize::new(0),
+            peer_limits: Mutex::new(AnchorPeerLimits::default()),
+        }
+    }
+
+    fn try_acquire_ip_slot(&self, ip: IpAddr) -> bool {
+        let Ok(mut g) = self.peer_limits.lock() else {
+            return false;
+        };
+        let cur = g.active_by_ip.get(&ip).copied().unwrap_or(0);
+        if cur >= MAX_CLIENTS_PER_IP {
+            return false;
+        }
+        g.active_by_ip.insert(ip, cur + 1);
+        true
+    }
+
+    fn release_ip_slot(&self, ip: IpAddr) {
+        if let Ok(mut g) = self.peer_limits.lock() {
+            if let Some(cnt) = g.active_by_ip.get_mut(&ip) {
+                if *cnt <= 1 {
+                    g.active_by_ip.remove(&ip);
+                } else {
+                    *cnt -= 1;
+                }
+            }
+        }
+    }
+
+    fn is_ip_auth_banned(&self, ip: IpAddr) -> Option<u64> {
+        let Ok(mut g) = self.peer_limits.lock() else {
+            return None;
+        };
+        if let Some((_, Some(until))) = g.auth_failures.get(&ip).copied() {
+            let now = Instant::now();
+            if now < until {
+                return Some(until.saturating_duration_since(now).as_secs().max(1));
+            }
+            g.auth_failures.remove(&ip);
+        }
+        None
+    }
+
+    fn record_auth_failure(&self, ip: IpAddr) -> Option<u64> {
+        let Ok(mut g) = self.peer_limits.lock() else {
+            return None;
+        };
+        if g.auth_failures.len() >= 256 && !g.auth_failures.contains_key(&ip) {
+            g.auth_failures.clear();
+        }
+        let entry = g.auth_failures.entry(ip).or_insert((0, None));
+        entry.0 = entry.0.saturating_add(1);
+        if entry.0 >= MAX_AUTH_FAILURES_PER_IP {
+            entry.1 = Some(Instant::now() + Duration::from_secs(AUTH_BAN_SECS));
+            return Some(AUTH_BAN_SECS);
+        }
+        None
+    }
+
+    fn clear_auth_failures(&self, ip: IpAddr) {
+        if let Ok(mut g) = self.peer_limits.lock() {
+            g.auth_failures.remove(&ip);
         }
     }
 
@@ -309,6 +384,43 @@ fn check_bearer_auth(expected: Option<&str>, headers: &HashMap<String, String>) 
     a.len() == b.len() && bool::from(a.ct_eq(b))
 }
 
+/// V7: Anti-DNS-Rebinding `Host:` validation. When bound to loopback, strictly rejects external
+/// hostnames (e.g. `evil.example.com`) so browser DNS-rebinding pages cannot read `/v2/merkle`.
+fn is_allowed_host_header(headers: &HashMap<String, String>, loopback_only: bool) -> bool {
+    let Some(raw_host) = headers.get("host").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return !loopback_only;
+    };
+    let host_no_port = if let Some(rest) = raw_host.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        raw_host.split(':').next().unwrap_or(raw_host)
+    };
+    let low = host_no_port.to_ascii_lowercase();
+    if loopback_only {
+        matches!(low.as_str(), "127.0.0.1" | "localhost" | "::1")
+    } else {
+        !low.is_empty() && !low.chars().any(|c| c.is_control() || c.is_whitespace())
+    }
+}
+
+/// V7: Rejects cross-site browser `Origin:` headers (prevents cross-origin fetch/EventSource CSRF).
+fn is_allowed_origin_header(headers: &HashMap<String, String>) -> bool {
+    let Some(origin) = headers.get("origin").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return true; // Non-browser native clients omit `Origin:`
+    };
+    let low = origin.to_ascii_lowercase();
+    let Some(rest) = low.strip_prefix("http://").or_else(|| low.strip_prefix("https://")) else {
+        return false;
+    };
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if let Some(v6) = host_port.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or(host_port)
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
 struct ParsedHttpReq {
     method: String,
     path: String,
@@ -346,6 +458,9 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpReq, String> {
     let mut headers = HashMap::new();
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
+            if headers.len() >= MAX_HTTP_HEADERS {
+                return Err("Too many HTTP headers".to_string());
+            }
             headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
         }
     }
@@ -498,10 +613,14 @@ fn handle_sse_client(
     }
 }
 
-struct ClientSlotGuard(Arc<AnchorHub>);
+struct ClientSlotGuard {
+    hub: Arc<AnchorHub>,
+    peer_ip: IpAddr,
+}
 impl Drop for ClientSlotGuard {
     fn drop(&mut self) {
-        self.0.active_clients.fetch_sub(1, Ordering::AcqRel);
+        self.hub.release_ip_slot(self.peer_ip);
+        self.hub.active_clients.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -531,11 +650,13 @@ impl OmniPulseAnchorServer {
 
         let hub_bg = Arc::clone(&hub);
         let stop_bg = Arc::clone(&stop);
+        let loopback_only = local_addr.ip().is_loopback();
         let accept_thread = thread::spawn(move || {
             while !stop_bg.load(Ordering::Acquire) {
                 match listener.accept() {
-                    Ok((mut stream, _peer)) => {
+                    Ok((mut stream, peer)) => {
                         let _ = stream.set_nonblocking(false);
+                        let peer_ip = peer.ip();
                         let prev = hub_bg.active_clients.fetch_add(1, Ordering::AcqRel);
                         if prev >= MAX_CONCURRENT_CLIENTS {
                             hub_bg.active_clients.fetch_sub(1, Ordering::AcqRel);
@@ -546,22 +667,65 @@ impl OmniPulseAnchorServer {
                             );
                             continue;
                         }
+                        if !hub_bg.try_acquire_ip_slot(peer_ip) {
+                            hub_bg.active_clients.fetch_sub(1, Ordering::AcqRel);
+                            write_json_response(
+                                &mut stream,
+                                "429 Too Many Requests",
+                                &json!({ "ok": false, "error": "max_clients_per_ip_reached" }),
+                            );
+                            continue;
+                        }
                         let hub_c = Arc::clone(&hub_bg);
                         let stop_c = Arc::clone(&stop_bg);
                         let tok_c = bearer_token.clone();
                         thread::spawn(move || {
-                            let _guard = ClientSlotGuard(Arc::clone(&hub_c));
-                            let Ok(req) = read_http_request(&mut stream) else {
-                                return;
+                            let _guard = ClientSlotGuard {
+                                hub: Arc::clone(&hub_c),
+                                peer_ip,
                             };
-                            if !check_bearer_auth(tok_c.as_deref(), &req.headers) {
+                            if let Some(ban_s) = hub_c.is_ip_auth_banned(peer_ip) {
                                 write_json_response(
                                     &mut stream,
-                                    "401 Unauthorized",
-                                    &json!({ "ok": false, "error": "bearer_token_required" }),
+                                    "429 Too Many Requests",
+                                    &json!({ "ok": false, "error": "auth_rate_limited", "retry_after_s": ban_s }),
                                 );
                                 return;
                             }
+                            let Ok(req) = read_http_request(&mut stream) else {
+                                write_json_response(
+                                    &mut stream,
+                                    "400 Bad Request",
+                                    &json!({ "ok": false, "error": "invalid_http_request" }),
+                                );
+                                return;
+                            };
+                            if !is_allowed_host_header(&req.headers, loopback_only) {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    &json!({ "ok": false, "error": "invalid_host_header" }),
+                                );
+                                return;
+                            }
+                            if !is_allowed_origin_header(&req.headers) {
+                                write_json_response(
+                                    &mut stream,
+                                    "403 Forbidden",
+                                    &json!({ "ok": false, "error": "cross_origin_rejected" }),
+                                );
+                                return;
+                            }
+                            if !check_bearer_auth(tok_c.as_deref(), &req.headers) {
+                                let ban = hub_c.record_auth_failure(peer_ip);
+                                write_json_response(
+                                    &mut stream,
+                                    if ban.is_some() { "429 Too Many Requests" } else { "401 Unauthorized" },
+                                    &json!({ "ok": false, "error": "bearer_token_required", "retry_after_s": ban }),
+                                );
+                                return;
+                            }
+                            hub_c.clear_auth_failures(peer_ip);
                             if req.method != "GET" {
                                 write_json_response(
                                     &mut stream,
@@ -865,6 +1029,63 @@ mod tests {
         let m2: Value = serde_json::from_str(merkle_body2).unwrap();
         assert_ne!(m2["merkle_root"].as_str().unwrap(), root_before);
         assert_eq!(m2["device_count"].as_u64(), Some(2));
+
+        server.shutdown();
+    }
+
+    #[test]
+    fn test_v7_anchor_blocks_dns_rebinding_cross_origin_excess_headers_and_auth_bruteforce() {
+        let hub = Arc::new(AnchorHub::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = "anchor_secret_token_v7".to_string();
+        let server = OmniPulseAnchorServer::bind_and_start(
+            "127.0.0.1:0",
+            Some(token.clone()),
+            Arc::clone(&hub),
+            Arc::clone(&stop),
+        )
+        .expect("bind loopback anchor");
+        let addr = server.local_addr();
+
+        // 1. DNS Rebinding (`Host: evil.example.com`) MUST return 403 Forbidden
+        let mut s1 = TcpStream::connect(addr).unwrap();
+        let _ = s1.set_read_timeout(Some(Duration::from_secs(2)));
+        s1.write_all(b"GET /v2/health HTTP/1.1\r\nHost: evil.example.com\r\n\r\n").unwrap();
+        let mut r1 = String::new();
+        let _ = s1.read_to_string(&mut r1);
+        assert!(r1.starts_with("HTTP/1.1 403 Forbidden"), "DNS rebinding not blocked: {r1}");
+
+        // 2. Cross-origin browser fetch (`Origin: https://attacker.example`) MUST return 403 Forbidden
+        let r2 = http_get_raw(addr, "/v2/health", "Origin: https://attacker.example\r\n");
+        assert!(r2.starts_with("HTTP/1.1 403 Forbidden"), "Cross-origin not blocked: {r2}");
+
+        // 3. Header flood (> 32 headers) MUST return 400 Bad Request
+        let mut flood_hdrs = String::new();
+        for i in 0..40 {
+            flood_hdrs.push_str(&format!("X-H-{i}: val\r\n"));
+        }
+        let r3 = http_get_raw(addr, "/v2/health", &flood_hdrs);
+        assert!(r3.starts_with("HTTP/1.1 400 Bad Request"), "Header flood not blocked: {r3}");
+
+        // 4. 10 invalid Bearer attempts from same IP trigger 429 Too Many Requests lockout!
+        for attempt in 1..MAX_AUTH_FAILURES_PER_IP {
+            let r = http_get_raw(addr, "/v2/merkle", "Authorization: Bearer wrong_tok\r\n");
+            assert!(
+                r.starts_with("HTTP/1.1 401 Unauthorized"),
+                "attempt {attempt} expected 401, got: {r}"
+            );
+        }
+        let locked = http_get_raw(addr, "/v2/merkle", "Authorization: Bearer wrong_tok\r\n");
+        assert!(
+            locked.starts_with("HTTP/1.1 429 Too Many Requests"),
+            "10th failure should lock IP with 429, got: {locked}"
+        );
+        // Even with valid token, banned IP stays locked with 429 until ban window expires!
+        let still_locked = http_get_raw(addr, "/v2/merkle", &format!("Authorization: Bearer {token}\r\n"));
+        assert!(
+            still_locked.starts_with("HTTP/1.1 429 Too Many Requests"),
+            "Banned IP should stay 429, got: {still_locked}"
+        );
 
         server.shutdown();
     }

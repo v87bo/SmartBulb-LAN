@@ -84,20 +84,45 @@ pub(super) fn stop_agent_bridge() {
 }
 
 /// Validates that an agent-requested PNG screenshot path is strictly a local `.png` file
-/// (rejecting UNC/device paths, `..` traversal, symlinks/reparse points, and system folders).
+/// (rejecting UNC/device paths, `..` traversal, NTFS ADS, Windows reserved names, symlinks,
+/// Startup/system folders, and the running executable's own folder).
 pub(super) fn validate_safe_png_path(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
-        return Err("Invalid png_path: path is empty or contains NUL.".to_string());
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.chars().any(|c| c.is_control()) {
+        return Err("Invalid png_path: path is empty or contains control/NUL characters.".to_string());
     }
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
         return Err("Invalid png_path: UNC and Win32 device paths are not allowed.".to_string());
+    }
+    // V6: Reject NTFS Alternate Data Streams (`:` anywhere except Windows drive letter at byte index 1)
+    let after_drive = if trimmed.len() >= 2 && trimmed.as_bytes()[1] == b':' {
+        &trimmed[2..]
+    } else {
+        trimmed
+    };
+    if after_drive.contains(':') {
+        return Err("Invalid png_path: NTFS Alternate Data Streams (':') are not allowed.".to_string());
     }
     let p = Path::new(trimmed);
     for comp in p.components() {
         if matches!(comp, Component::ParentDir) {
             return Err("Invalid png_path: parent directory traversal ('..') is not allowed.".to_string());
         }
+    }
+    // V6: Reject Windows reserved DOS device stems (CON.png, NUL.png, PRN.png, AUX.png, COM1..9, LPT1..9)
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .trim_end_matches('.')
+        .to_ascii_uppercase();
+    let is_reserved_dos = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if stem.is_empty() || is_reserved_dos {
+        return Err(format!("Invalid png_path: reserved Windows device name '{stem}' is not allowed."));
     }
     let is_png = p
         .extension()
@@ -114,9 +139,23 @@ pub(super) fn validate_safe_png_path(raw: &str) -> Result<PathBuf, String> {
             .join(p)
     };
     let lower = resolved.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
-    for blocked in ["\\windows\\", "\\program files\\", "\\program files (x86)\\", "\\programdata\\"] {
+    for blocked in [
+        "\\windows\\",
+        "\\program files\\",
+        "\\program files (x86)\\",
+        "\\programdata\\",
+        "\\start menu\\programs\\startup\\",
+    ] {
         if lower.contains(blocked) {
-            return Err(format!("Refused to write PNG inside protected system path: {}", resolved.display()));
+            return Err(format!("Refused to write PNG inside protected system/startup path: {}", resolved.display()));
+        }
+    }
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let exe_low = exe_dir.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+            if !exe_low.is_empty() && lower.starts_with(&format!("{exe_low}\\")) {
+                return Err("Refused to write PNG inside SmartBulb-LAN's own application directory.".to_string());
+            }
         }
     }
     // Reject symlinks/junctions on the target itself or any existing parent directory.
@@ -319,7 +358,37 @@ pub(super) fn start_agent_bridge(main_hwnd: HWND) {
                                     let timeout_ms = v["timeout_ms"].as_u64().unwrap_or(10_000).clamp(100, 60_000);
                                     handle_wait_idle(hwnd_raw, timeout_ms)
                                 } else if action == "dialog" {
-                                    handle_modal_dialog_on_pipe_thread(&v)
+                                    // V2: Route `dialog` strictly through Safety Governor (G4) + AutoRevoke handling!
+                                    match ai_consent::governor_check(ai_consent::GuardOp::ReadOnly) {
+                                        ai_consent::GuardDecision::AutoRevoke { error_code, message } => {
+                                            should_stop_after_reply = true;
+                                            let hw = hwnd_raw as HWND;
+                                            if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                                unsafe {
+                                                    let _ = PostMessageW(hw, WM_APP_AI_REVOKED, 2, 0);
+                                                }
+                                            }
+                                            json!({ "ok": false, "error_code": error_code, "error": message, "auto_revoked": true })
+                                        }
+                                        ai_consent::GuardDecision::Deny { error_code, message, retry_after_ms } => {
+                                            json!({ "ok": false, "error_code": error_code, "error": message, "retry_after_ms": retry_after_ms })
+                                        }
+                                        _ => {
+                                            let dr = handle_modal_dialog_on_pipe_thread(&v);
+                                            if dr["auto_revoked"].as_bool() == Some(true)
+                                                || dr["error_code"].as_str() == Some("ERR_AI_RUNAWAY_REVOKED")
+                                            {
+                                                should_stop_after_reply = true;
+                                                let hw = hwnd_raw as HWND;
+                                                if !hw.is_null() && unsafe { IsWindow(hw) } != 0 {
+                                                    unsafe {
+                                                        let _ = PostMessageW(hw, WM_APP_AI_REVOKED, 2, 0);
+                                                    }
+                                                }
+                                            }
+                                            dr
+                                        }
+                                    }
                                 } else {
                                     let want_wait = v["wait"].as_bool().unwrap_or(false)
                                         && matches!(action.as_str(), "click" | "click_xy" | "set_slider" | "select" | "type");
@@ -551,6 +620,32 @@ fn handle_wait_idle(hwnd_raw: usize, timeout_ms: u64) -> Value {
     }
 }
 
+/// V2: Detects sensitive modal confirmation dialogs (`#32770`) whose affirmative buttons
+/// (`yes`/`ok`) must never be clicked automatically by an AI (Export/Import/Unbind/OTA/Clear/2FA).
+fn is_sensitive_modal_dialog(title: &str, body: &str) -> bool {
+    let combined = format!("{title} {body}").to_ascii_lowercase();
+    [
+        "export",
+        "import",
+        "secret",
+        "plaintext",
+        "unbind",
+        "firmware",
+        "ota",
+        "clear",
+        "delete",
+        "remove",
+        "reset",
+        "2fa",
+        "responsibility",
+        "responsabilidade",
+        "revogar",
+        "segredo",
+    ]
+    .iter()
+    .any(|kw| combined.contains(kw))
+}
+
 fn handle_modal_dialog_on_pipe_thread(req: &Value) -> Value {
     unsafe {
         let my_pid = GetCurrentProcessId();
@@ -578,7 +673,7 @@ fn handle_modal_dialog_on_pipe_thread(req: &Value) -> Value {
             return json!({ "ok": true, "open": false });
         }
         let dlg = ctx.found;
-        let title = read_window_text_timeout(dlg);
+        let raw_title = read_window_text_timeout(dlg);
         let mut texts: Vec<String> = Vec::new();
         unsafe extern "system" fn child_cb(ch: HWND, lp: LPARAM) -> BOOL {
             let list = &mut *(lp as *mut Vec<String>);
@@ -594,8 +689,27 @@ fn handle_modal_dialog_on_pipe_thread(req: &Value) -> Value {
             1
         }
         let _ = EnumChildWindows(dlg, Some(child_cb), &mut texts as *mut Vec<String> as LPARAM);
+        let raw_body = texts.join(" | ");
+        let safe_title = crate::ai_guard::sanitize_untrusted_ai_text(&redact_diagnostics_text(&raw_title), 120);
+        let safe_body = crate::ai_guard::sanitize_untrusted_ai_text(&redact_diagnostics_text(&raw_body), 240);
 
         let btn = req["button"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+        if matches!(btn.as_str(), "ok" | "yes") && is_sensitive_modal_dialog(&raw_title, &raw_body) {
+            let dec = ai_consent::governor_record_external_denial(
+                "ERR_HUMAN_ONLY",
+                "Affirmative confirmation ('yes'/'ok') on sensitive modal dialogs (Export/Import/Unbind/OTA/Clear) is strictly human-only.".to_string(),
+            );
+            return match dec {
+                ai_consent::GuardDecision::AutoRevoke { error_code, message } => {
+                    json!({ "ok": false, "error_code": error_code, "error": message, "auto_revoked": true })
+                }
+                ai_consent::GuardDecision::Deny { error_code, message, .. } => {
+                    json!({ "ok": false, "error_code": error_code, "error": message, "open": true, "title": safe_title })
+                }
+                _ => json!({ "ok": false, "error_code": "ERR_HUMAN_ONLY", "open": true }),
+            };
+        }
+
         let clicked = match btn.as_str() {
             "ok" => {
                 let _ = PostMessageW(dlg, WM_COMMAND, IDOK as WPARAM, 0);
@@ -618,8 +732,8 @@ fn handle_modal_dialog_on_pipe_thread(req: &Value) -> Value {
         json!({
             "ok": true,
             "open": true,
-            "title": title,
-            "text": texts.join(" | "),
+            "title": safe_title,
+            "text": safe_body,
             "clicked": clicked,
         })
     }
@@ -701,6 +815,23 @@ struct LiveControlInfo {
     rect: [i32; 4],
 }
 
+/// V4: Controls whose contents/pixels must be redacted from AI inspection outside `--demo`
+/// (extends `is_sensitive_ctrl_id` with real LAN IP, Device ID, BLE MAC/UUID, Wi-Fi SSID & reports).
+fn is_ai_private_ctrl_id(id: u16) -> bool {
+    is_sensitive_ctrl_id(id)
+        || (!G_DEMO_MODE.load(Ordering::Relaxed)
+            && matches!(
+                id,
+                ID_EDIT_IP
+                    | ID_EDIT_DEVID
+                    | ID_ADV_MAC
+                    | ID_ADV_UUID
+                    | ID_ADV_SSID
+                    | ID_QR_TARGET_DEVID
+                    | ID_CT_EDIT_REPORT
+            ))
+}
+
 unsafe fn collect_window_controls(parent: HWND) -> Vec<LiveControlInfo> {
     let mut raw_list: Vec<HWND> = Vec::new();
     unsafe extern "system" fn enum_cb(child: HWND, lparam: LPARAM) -> BOOL {
@@ -730,18 +861,13 @@ unsafe fn collect_window_controls(parent: HWND) -> Vec<LiveControlInfo> {
 
         let enabled = IsWindowEnabled(child) != 0;
         let visible = IsWindowVisible(child) != 0;
-        let sensitive = is_sensitive_ctrl_id(id);
+        let sensitive = is_ai_private_ctrl_id(id);
 
         let raw_txt = if sensitive {
             "***".to_string()
         } else {
             let t = read_edit_string(child);
-            if t.chars().count() > 200 {
-                let trunc: String = t.chars().take(200).collect();
-                format!("{trunc}...")
-            } else {
-                t
-            }
+            crate::ai_guard::sanitize_untrusted_ai_text(&t, 200)
         };
 
         let (name, value) = if class.eq_ignore_ascii_case("Button") {
@@ -830,8 +956,8 @@ unsafe fn collect_window_controls(parent: HWND) -> Vec<LiveControlInfo> {
             hwnd: child,
             id,
             class,
-            name,
-            value,
+            name: crate::ai_guard::sanitize_untrusted_ai_text(&name, 120),
+            value: if sensitive { value } else { crate::ai_guard::sanitize_untrusted_ai_text(&value, 200) },
             enabled,
             visible,
             rect: [tl.x, tl.y, br.x, br.y],
@@ -880,7 +1006,7 @@ unsafe fn log_guard_activity(msg: String) {
 /// or `Err(reply)` if denied or auto-revoked.
 unsafe fn evaluate_gui_control_guard(ctrl_id: u16, extra_fp: Option<&str>) -> Result<Option<AgentReply>, AgentReply> {
     let demo_mode = G_DEMO_MODE.load(Ordering::Relaxed);
-    let (bulb_key, active_transport, bulb_power, prof, h_raw_id, h_raw_val) = UI.with(|c| {
+    let (bulb_key, active_route_is_cloud, bulb_power, prof, h_raw_id, h_raw_val) = UI.with(|c| {
         c.borrow()
             .as_ref()
             .map(|s| {
@@ -889,9 +1015,25 @@ unsafe fn evaluate_gui_control_guard(ctrl_id: u16, extra_fp: Option<&str>) -> Re
                 } else {
                     s.cfg.device_name.clone()
                 };
+                // V1: Detect Cloud usage across global Via, per-bulb Group overrides, AND `auto` bulbs lacking LAN/BLE!
+                let explicit_cloud = matches!(s.cfg.transport.as_str(), "qr" | "dev");
+                let group_override_cloud = s.active_group_indices().is_some_and(|grp| {
+                    grp.iter().any(|&idx| {
+                        s.cfg.bulbs.get(idx).is_some_and(|b| {
+                            let ov = BulbEntry::normalize_via_override(&b.group_via_override);
+                            matches!(ov.as_str(), "qr" | "dev")
+                        })
+                    })
+                });
+                let auto_would_require_cloud = s.cfg.transport == "auto"
+                    && !s.cfg.bulb_supports_via(s.cfg.active_bulb_index, "lan")
+                    && !s.cfg.bulb_supports_via(s.cfg.active_bulb_index, "ble")
+                    && (s.cfg.bulb_supports_via(s.cfg.active_bulb_index, "qr")
+                        || s.cfg.bulb_supports_via(s.cfg.active_bulb_index, "dev"));
+                let route_cloud = !demo_mode && (explicit_cloud || group_override_cloud || auto_would_require_cloud);
                 (
                     key,
-                    s.cfg.transport.clone(),
+                    route_cloud,
                     s.bulb.power,
                     s.effective_detail_profile(),
                     s.h_raw_id,
@@ -900,14 +1042,23 @@ unsafe fn evaluate_gui_control_guard(ctrl_id: u16, extra_fp: Option<&str>) -> Re
             })
             .unwrap_or_else(|| (
                 "_active".to_string(),
-                "lan".to_string(),
+                false,
                 false,
                 DeviceProfile::default(),
                 0,
                 0,
             ))
     });
-    let active_route_is_cloud = !demo_mode && matches!(active_transport.as_str(), "qr" | "dev");
+
+    // V1: Guard per-bulb Group Route checkboxes when `allow_cloud == false` (toggling may assign `qr`/`dev`!)
+    if (ID_ROUTES_CHK_BASE..=ID_ROUTES_CHK_END).contains(&ctrl_id) && !demo_mode && !ai_consent::allow_cloud() {
+        let dec = ai_consent::governor_check(ai_consent::GuardOp::CloudCall {
+            op_name: "toggle_group_via_override",
+        });
+        if !matches!(dec, ai_consent::GuardDecision::Allow | ai_consent::GuardDecision::NoOpDeduplicated { .. }) {
+            return Err(guard_decision_to_reply(dec, Some(ctrl_id)));
+        }
+    }
 
     // G3: Strict Raw DP allowlist & payload validator when clicking [Send DP]
     if ctrl_id == ID_BTN_SEND_RAW && h_raw_id != 0 && h_raw_val != 0 {
@@ -1539,12 +1690,17 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                             if cw > 0 && ch > 0 {
                                 let mut redact_rects: Vec<[i32; 4]> = controls
                                     .iter()
-                                    .filter(|c| c.visible && is_sensitive_ctrl_id(c.id))
+                                    .filter(|c| c.visible && is_ai_private_ctrl_id(c.id))
                                     .map(|c| c.rect)
                                     .collect();
                                 if canon == "qr" {
                                     let p = G_SCALE_PCT.load(Ordering::Relaxed);
                                     redact_rects.push([sc(140, p), sc(236, p), sc(380, p), sc(476, p)]);
+                                }
+                                if canon == "about" && !G_DEMO_MODE.load(Ordering::Relaxed) {
+                                    // V4: Mask local OS user config path painted in About Card 1
+                                    let p = G_SCALE_PCT.load(Ordering::Relaxed);
+                                    redact_rects.push([sc(28, p), sc(134, p), cw - sc(28, p), sc(158, p)]);
                                 }
                                 match capture_window_bgra(hw, cw, ch, &redact_rects) {
                                     Ok(bgra) => {
@@ -1952,8 +2108,11 @@ unsafe fn execute_agent_action_on_ui(main_hwnd: HWND, req: &Value, tier: AiTier)
                 let Some(idx) = chosen_idx else {
                     return reply(json!({ "ok": false, "error": format!("Option '{val_str}' not found in ComboBox '{}' ({count} items).", ctrl.name) }));
                 };
-                // G5: Prevent AI from silently switching Via/Sync to Cloud QR (2) or Tuya Dev (3) when allow_cloud == false
-                if matches!(ctrl.id, ID_COMBO_VIA | ID_COMBO_SYNC) && matches!(idx, 2 | 3) && !G_DEMO_MODE.load(Ordering::Relaxed) {
+                // G5 + V1: Prevent AI from switching Via/Sync (indices 2/3) OR per-bulb Group Route combos
+                // (indices 1=qr / 2=dev) to Cloud when allow_cloud == false!
+                let selects_cloud_via = (matches!(ctrl.id, ID_COMBO_VIA | ID_COMBO_SYNC) && matches!(idx, 2 | 3))
+                    || ((ID_ROUTES_CMB_BASE..=ID_ROUTES_CMB_END).contains(&ctrl.id) && matches!(idx, 1 | 2));
+                if selects_cloud_via && !G_DEMO_MODE.load(Ordering::Relaxed) {
                     match ai_consent::governor_check(ai_consent::GuardOp::CloudCall {
                         op_name: "select_cloud_transport",
                     }) {
@@ -2271,11 +2430,21 @@ mod tests {
         // Verify Adler-32 sanity on known RFC 1950 vector "Wikipedia" -> 0x11E60398
         assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
 
-        // Verify safe png_path containment checks
-        assert!(validate_safe_png_path("look.png").is_ok());
+        // Verify safe png_path containment checks (V6: UNC, traversal, ADS, reserved DOS, Startup, system)
+        assert!(validate_safe_png_path(r"R:\Temp\look.png").is_ok());
         assert!(validate_safe_png_path(r"\\attacker\share\x.png").is_err());
         assert!(validate_safe_png_path(r"..\escape.png").is_err());
         assert!(validate_safe_png_path("smartbulb_config.json").is_err());
         assert!(validate_safe_png_path(r"C:\Windows\System32\evil.png").is_err());
+        assert!(validate_safe_png_path(r"R:\Temp\photo.png:hidden_stream").is_err());
+        assert!(validate_safe_png_path(r"R:\Temp\CON.png").is_err());
+        assert!(validate_safe_png_path(r"R:\Temp\NUL.png").is_err());
+        assert!(validate_safe_png_path(r"R:\Temp\COM1.png").is_err());
+        assert!(validate_safe_png_path(r"C:\Users\Test\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup\x.png").is_err());
+
+        // V2: Sensitive modal confirmation dialog classifier
+        assert!(is_sensitive_modal_dialog("Export Configuration — SmartBulb-LAN", "Include plaintext secrets?"));
+        assert!(is_sensitive_modal_dialog("Confirm Unbind", "Remove device from Tuya Cloud?"));
+        assert!(!is_sensitive_modal_dialog("Info", "Bulb color updated cleanly."));
     }
 }

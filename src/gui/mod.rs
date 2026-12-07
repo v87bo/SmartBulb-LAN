@@ -1523,8 +1523,14 @@ pub fn run_gui() -> i32 {
         });
 
         // Atomic single-instance guard via named kernel mutex (always BEFORE any AI request!).
-        let _mutex_guard = if !demo_mode {
-            let mutex_name = to_wide("Local\\SmartBulbLAN_SingleInstance");
+        // V5: Both production AND `--demo` use a single-instance mutex so repeated `gui launch --demo`
+        // calls focus/prompt the existing demo window instead of spawning duplicate windows.
+        let mutex_name = to_wide(if demo_mode {
+            "Local\\SmartBulbLAN_DemoInstance"
+        } else {
+            "Local\\SmartBulbLAN_SingleInstance"
+        });
+        let _mutex_guard = {
             let h_mutex = CreateMutexW(ptr::null_mut(), 0, mutex_name.as_ptr());
             let already_running = !h_mutex.is_null() && GetLastError() == ERROR_ALREADY_EXISTS;
             if already_running {
@@ -1564,8 +1570,6 @@ pub fn run_gui() -> i32 {
                 return 0;
             }
             Some(OwnedHandleGuard(h_mutex))
-        } else {
-            None
         };
 
         let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;

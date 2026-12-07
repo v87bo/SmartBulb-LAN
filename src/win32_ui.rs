@@ -698,13 +698,38 @@ extern "system" {
     ) -> HINSTANCE;
 }
 
-/// Opens an `https://` URL or local directory path cleanly via Windows Shell (`ShellExecuteW`).
+/// V3: Strict allowlist for `shell_open_target`: only official SmartBulb-LAN GitHub HTTPS URLs
+/// or an existing local directory (no UNC paths, no control chars, no executables/schemes).
+pub fn is_safe_shell_open_target(target: &str) -> bool {
+    if target.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed == "https://github.com/v87bo/SmartBulb-LAN"
+        || trimmed.starts_with("https://github.com/v87bo/SmartBulb-LAN/")
+    {
+        return !trimmed.contains(' ') && !trimmed.contains('"');
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") || trimmed.contains("://") {
+        return false;
+    }
+    let p = std::path::Path::new(trimmed);
+    p.is_dir()
+}
+
+/// Opens a validated official `https://` URL or local directory path cleanly via Windows Shell (`ShellExecuteW`).
 ///
 /// # Safety
 /// `hwnd` must be either null or a valid Win32 window handle owned by the calling thread.
 pub unsafe fn shell_open_target(hwnd: HWND, target: &str) {
+    if !is_safe_shell_open_target(target) {
+        return;
+    }
     let verb = to_wide("open");
-    let file = to_wide(target);
+    let file = to_wide(target.trim());
     unsafe {
         let _ = ShellExecuteW(
             hwnd,
@@ -1018,6 +1043,25 @@ pub fn notify_running_gui_sync(refresh_bulb: bool) {
     }
 }
 
+/// Sends a passive, non-authorizing `WM_APP_AI_REQUEST` signal to a running `--demo` GUI instance
+/// so repeated `gui launch --demo` calls focus/prompt the existing demo window instead of spawning duplicates.
+pub fn notify_running_demo_gui_ai_request(suggested_tier: u8, suggested_ttl_secs: u32) -> bool {
+    unsafe {
+        let cls = to_wide("SmartBulbLanDemoWinClass");
+        let hwnd = FindWindowW(cls.as_ptr(), std::ptr::null());
+        if !hwnd.is_null() && IsWindow(hwnd) != 0 {
+            let _ = PostMessageW(
+                hwnd,
+                WM_APP_AI_REQUEST,
+                suggested_tier as WPARAM,
+                suggested_ttl_secs as LPARAM,
+            );
+            return true;
+        }
+        false
+    }
+}
+
 /// Sends a passive, non-authorizing `WM_APP_AI_REQUEST` signal to a running SmartBulb-LAN GUI
 /// (real or `--demo`) so the user can review terms and explicitly authorize AI access via 2FA.
 pub fn notify_running_gui_ai_request(suggested_tier: u8, suggested_ttl_secs: u32) -> bool {
@@ -1141,6 +1185,16 @@ mod tests {
         assert_eq!(quote_win32_arg("hello world"), "\"hello world\"");
         assert_eq!(quote_win32_arg(r#"a"b"#), r#""a\"b""#);
         assert_eq!(quote_win32_arg(r"C:\My Folder\"), r#""C:\My Folder\\""#);
+
+        // V3: ShellExecuteW allowlist blocks command/scheme/foreign-URL injection
+        assert!(is_safe_shell_open_target("https://github.com/v87bo/SmartBulb-LAN"));
+        assert!(is_safe_shell_open_target("https://github.com/v87bo/SmartBulb-LAN/releases"));
+        assert!(!is_safe_shell_open_target("https://evil.example.com/phish"));
+        assert!(!is_safe_shell_open_target("cmd.exe /c calc"));
+        assert!(!is_safe_shell_open_target("powershell:calc"));
+        assert!(!is_safe_shell_open_target("file:///C:/Windows/System32/calc.exe"));
+        assert!(!is_safe_shell_open_target(r"\\attacker\share\payload"));
+        assert!(!is_safe_shell_open_target("https://github.com/v87bo/SmartBulb-LAN\r\n"));
 
         // Win32 x64 ABI sanity checks for NM_CUSTOMDRAW & TrackMouseEvent structs
         #[cfg(target_pointer_width = "64")]

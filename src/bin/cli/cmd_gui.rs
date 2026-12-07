@@ -149,13 +149,19 @@ Note: Supply the 2FA code via `--token=XXXX-XXXX-XXXX` or `SMARTBULB_AI_TOKEN` e
             .and_then(|v| v.trim().parse::<u32>().ok())
             .unwrap_or(900);
 
-        if !is_demo && platform::notify_running_gui_ai_request(req_tier as u8, req_ttl) {
+        let already_notified = if is_demo {
+            win32_ui::notify_running_demo_gui_ai_request(req_tier as u8, req_ttl)
+        } else {
+            platform::notify_running_gui_ai_request(req_tier as u8, req_ttl)
+        };
+        if already_notified {
             let msg = "SmartBulbLAN.exe is already running — sent passive 2FA consent prompt to the user's screen (bridge remains OFF until user approves and shares the 2FA code).";
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&json!({
                     "ok": true,
                     "status": "awaiting_human_2fa",
                     "already_running": true,
+                    "demo": is_demo,
                     "message": msg,
                 })).unwrap_or_default());
             } else {

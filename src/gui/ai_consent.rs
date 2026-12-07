@@ -446,14 +446,23 @@ fn is_destructive_or_secret_ctrl_id(id: u16) -> bool {
             | ID_EDIT_LOCALKEY
             | ID_CLOUD_ACC_ID
             | ID_CLOUD_SECRET
+            | ID_CLOUD_UID
+            | ID_CLOUD_ENDPOINT
+            | ID_ADV_SSID
             | ID_ADV_PWD
+            | ID_ADV_TOK
+            | ID_QR_CLIENT_ID
+            | ID_QR_SCHEMA
+            | ID_QR_USERCODE
+            | ID_QR_TARGET_DEVID
             | ID_ABOUT_BTN_AI_AUTH
             | ID_AIAUTH_CHK_ACCEPT..=ID_AIAUTH_MAX_ID
     )
 }
 
-/// Option A permanent safety lock: Firmware OTA updates and Cloud/BLE Unbind controls are
-/// strictly human-only even under `UNRESTRICTED` (prevents bricking or accidental unpairing).
+/// Option A + Marco 4.7 (V1/V3) permanent safety lock: Firmware OTA updates, Cloud/BLE Unbind,
+/// Wi-Fi/BLE provisioning, Config Export/Import, OS Startup `.lnk`, Global Hotkeys, Shell links,
+/// and Redacted Diagnostics clipboard actions are strictly human-only even under `UNRESTRICTED`.
 pub fn is_permanent_human_only_hw_ctrl_id(id: u16) -> bool {
     matches!(
         id,
@@ -461,6 +470,17 @@ pub fn is_permanent_human_only_hw_ctrl_id(id: u16) -> bool {
             | ID_CLOUD_BTN_UNBIND_DEV
             | ID_CLOUD_BTN_UNBIND_BLE
             | ID_QR_BTN_UNBIND_BLE
+            | ID_ADV_BTN_PROV_BLE
+            | ID_ADV_BTN_PROV_AP
+            | ID_ADV_BTN_GEN_TOK
+            | ID_BTN_EXPORT_CFG
+            | ID_BTN_IMPORT_CFG
+            | ID_ABOUT_BTN_STARTUP
+            | ID_ABOUT_BTN_HOTKEYS
+            | ID_ABOUT_BTN_GITHUB
+            | ID_ABOUT_BTN_DONATE
+            | ID_ABOUT_BTN_CFG_DIR
+            | ID_ABOUT_BTN_DIAG
     )
 }
 
@@ -474,6 +494,7 @@ pub fn is_cloud_only_ctrl_id(id: u16) -> bool {
             | ID_CLOUD_BTN_REFRESH_SPEC
             | ID_CLOUD_BTN_CHECK_FW
             | ID_CLOUD_BTN_DETECT_REG
+            | ID_ADV_BTN_GEN_TOK
             | ID_QR_BTN_MINT
             | ID_QR_BTN_FETCH
             | ID_QR_BTN_LOGOUT
@@ -651,16 +672,37 @@ mod tests {
         assert!(authorize_action(AiTier::AuditOnly, "inspect", None, "main").is_ok());
         assert!(authorize_action(AiTier::AuditOnly, "click", Some(ID_BTN_POWER_ON), "main").is_err());
         assert!(authorize_action(AiTier::LightControl, "click", Some(ID_BTN_POWER_ON), "main").is_ok());
-        assert!(authorize_action(AiTier::LightControl, "click", Some(ID_BTN_EXPORT_CFG), "main").is_err());
-        assert!(authorize_action(AiTier::FullLab, "click", Some(ID_BTN_EXPORT_CFG), "main").is_err());
-        assert!(authorize_action(AiTier::Unrestricted, "click", Some(ID_BTN_EXPORT_CFG), "main").is_ok());
+        assert!(authorize_action(AiTier::LightControl, "click", Some(ID_CLOUD_BTN_CLEAR), "cloud").is_err());
+        assert!(authorize_action(AiTier::FullLab, "click", Some(ID_CLOUD_BTN_CLEAR), "cloud").is_err());
+        assert!(authorize_action(AiTier::Unrestricted, "click", Some(ID_CLOUD_BTN_CLEAR), "cloud").is_ok());
 
-        // Option A: OTA Firmware Update & Cloud/BLE Unbind are permanently ERR_HUMAN_ONLY even in UNRESTRICTED!
+        // V4: Credential/endpoint fields blocked under FULL_LAB
+        for secret_field in [ID_CLOUD_ENDPOINT, ID_CLOUD_UID, ID_ADV_SSID, ID_QR_CLIENT_ID] {
+            assert_eq!(
+                authorize_action(AiTier::FullLab, "type", Some(secret_field), "cloud").unwrap_err().0,
+                "ERR_TIER_DENIED",
+                "Expected ERR_TIER_DENIED for secret field id={secret_field}"
+            );
+        }
+
+        // Option A + V1/V3: OTA, Unbind, Provisioning, Export/Import, Startup, Hotkeys & Shell links
+        // are permanently ERR_HUMAN_ONLY even in UNRESTRICTED!
         for locked_id in [
             ID_CLOUD_BTN_UPDATE_FW,
             ID_CLOUD_BTN_UNBIND_DEV,
             ID_CLOUD_BTN_UNBIND_BLE,
             ID_QR_BTN_UNBIND_BLE,
+            ID_ADV_BTN_PROV_BLE,
+            ID_ADV_BTN_PROV_AP,
+            ID_ADV_BTN_GEN_TOK,
+            ID_BTN_EXPORT_CFG,
+            ID_BTN_IMPORT_CFG,
+            ID_ABOUT_BTN_STARTUP,
+            ID_ABOUT_BTN_HOTKEYS,
+            ID_ABOUT_BTN_GITHUB,
+            ID_ABOUT_BTN_DONATE,
+            ID_ABOUT_BTN_CFG_DIR,
+            ID_ABOUT_BTN_DIAG,
         ] {
             assert_eq!(
                 authorize_action(AiTier::Unrestricted, "click", Some(locked_id), "cloud").unwrap_err().0,
