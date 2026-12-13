@@ -117,6 +117,7 @@ jobs:
             throw "Expected piped ai-auth to fail with ERR_TTY_REQUIRED (exit=$LASTEXITCODE): $aiOut"
           }
           Write-Host "CLI smoke & non-TTY 2FA guard passed."
+          exit 0
 
   verify-unix:
     name: Cross-OS CLI (${{ matrix.os }})

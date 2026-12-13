@@ -30,7 +30,6 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Foundation::{EventRegistrationToken, TypedEventHandler};
 #[cfg(windows)]
 use windows::Storage::Streams::{DataReader, DataWriter};
-#[cfg(windows)]
 use zeroize::Zeroizing;
 
 type Aes128CbcEnc = cbc::Encryptor<Aes128>;
