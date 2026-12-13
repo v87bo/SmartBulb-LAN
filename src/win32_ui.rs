@@ -88,6 +88,7 @@ pub const WM_SETFONT: UINT = 0x0030;
 pub const WM_DRAWITEM: UINT = 0x002B;
 pub const WM_NOTIFY: UINT = 0x004E;
 pub const WM_CONTEXTMENU: UINT = 0x007B;
+pub const WM_DISPLAYCHANGE: UINT = 0x007E;
 pub const WM_NCDESTROY: UINT = 0x0082;
 pub const WM_KEYDOWN: UINT = 0x0100;
 pub const WM_COMMAND: UINT = 0x0111;
@@ -1009,6 +1010,50 @@ pub fn get_system_dpi() -> u32 {
             }
         }
         96
+    }
+}
+
+/// Returns the per-monitor DPI for `hwnd` via `GetDpiForWindow` (Win10 1607+) with graceful
+/// fallback to `get_system_dpi()` on older Windows builds or when `hwnd` is null.
+///
+/// # Safety
+/// `hwnd` must be null or a valid window handle.
+pub unsafe fn get_dpi_for_window(hwnd: HWND) -> u32 {
+    if !hwnd.is_null() {
+        let w_user32 = to_wide("user32.dll");
+        let h_user32 = GetModuleHandleW(w_user32.as_ptr());
+        if !h_user32.is_null() {
+            let proc = GetProcAddress(h_user32, c"GetDpiForWindow".as_ptr().cast::<u8>());
+            if !proc.is_null() {
+                let func: unsafe extern "system" fn(HWND) -> UINT = std::mem::transmute(proc);
+                let dpi = func(hwnd);
+                if dpi >= 96 {
+                    return dpi;
+                }
+            }
+        }
+    }
+    get_system_dpi()
+}
+
+/// Adjusts a client rect into an outer window rect for the specified monitor DPI via
+/// `AdjustWindowRectExForDpi` (Win10 1607+), falling back to `AdjustWindowRectEx`.
+pub fn adjust_window_rect_for_dpi(rc: &mut RECT, style: DWORD, ex_style: DWORD, dpi: u32) {
+    unsafe {
+        let eff_dpi = dpi.max(96);
+        let w_user32 = to_wide("user32.dll");
+        let h_user32 = GetModuleHandleW(w_user32.as_ptr());
+        if !h_user32.is_null() {
+            let proc = GetProcAddress(h_user32, c"AdjustWindowRectExForDpi".as_ptr().cast::<u8>());
+            if !proc.is_null() {
+                let func: unsafe extern "system" fn(*mut RECT, DWORD, BOOL, DWORD, UINT) -> BOOL =
+                    std::mem::transmute(proc);
+                if func(rc as *mut RECT, style, 0, ex_style, eff_dpi) != 0 {
+                    return;
+                }
+            }
+        }
+        let _ = AdjustWindowRectEx(rc, style, 0, ex_style);
     }
 }
 

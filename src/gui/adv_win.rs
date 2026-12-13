@@ -12,6 +12,12 @@ pub(super) static G_ADV_TOK: AtomicUsize = AtomicUsize::new(0);
 
 unsafe extern "system" fn adv_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let p = G_SCALE_PCT.load(Ordering::Acquire);
             let s = |v: i32| sc(v, p);
@@ -693,20 +699,11 @@ pub(super) unsafe fn open_adv_window(owner: HWND) {
             G_ADV_REG.store(true, Ordering::Release);
         }
     }
-    let p = G_SCALE_PCT.load(Ordering::Acquire);
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
-    let mut rc = RECT { left: 0, top: 0, right: sc(560, p), bottom: sc(414, p) };
-    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-    let w = rc.right - rc.left;
-    let h = rc.bottom - rc.top;
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let x = wa.left + ((wa.right - wa.left) - w) / 2;
-    let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
-
     let title = to_wide(t(TextKey::AdvWinTitle));
     let real_owner = resolve_main_owner(owner);
-    let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x.max(wa.left), y.max(wa.top), w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
+    let (x, y, w, h) = subwindow_centered_rect(real_owner, 560, 414, style);
+    let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x, y, w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
     if !hw.is_null() {
         G_ADV_HWND.store(hw as usize, Ordering::Release);
         apply_window_theme_chrome(hw);

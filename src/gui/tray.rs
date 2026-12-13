@@ -571,6 +571,7 @@ pub(super) unsafe fn tray_show_window(hwnd: HWND) {
     } else {
         ShowWindow(hwnd, SW_SHOW);
     }
+    clamp_window_to_monitor_work_area(hwnd);
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
     BringWindowToTop(hwnd);

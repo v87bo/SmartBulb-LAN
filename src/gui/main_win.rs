@@ -800,6 +800,12 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             sync_live_sync_snapshot(hwnd);
             0
         }
+        WM_DISPLAYCHANGE => {
+            if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
+                clamp_window_to_monitor_work_area(hwnd);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_ACTIVATE => {
             sync_live_sync_snapshot(hwnd);
             DefWindowProcW(hwnd, msg, wparam, lparam)

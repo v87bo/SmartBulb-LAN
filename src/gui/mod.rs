@@ -1121,6 +1121,76 @@ thread_local! {
     static UI: RefCell<Option<GuiState>> = const { RefCell::new(None) };
 }
 
+/// Pure scale-percentage calculation against monitor work area + window chrome + system DPI.
+/// Always fits the expanded height (`BASE_H`) so toggling the Activity Log never overflows the screen.
+pub(super) fn compute_auto_scale_pct(
+    work_w: i32,
+    work_h: i32,
+    chrome_w: i32,
+    chrome_h: i32,
+    system_dpi: u32,
+) -> u32 {
+    let dpi = system_dpi.max(96);
+    let sc_pct = ((dpi * 100 + 48) / 96).clamp(90, 200);
+    let max_cw = (work_w - chrome_w - 24).max(540);
+    let max_ch = (work_h - chrome_h - 24).max(400);
+    let fit_w = ((max_cw as i64 * 100) / BASE_W as i64) as u32;
+    let fit_h = ((max_ch as i64 * 100) / BASE_H as i64) as u32;
+    sc_pct.min(fit_w).min(fit_h).clamp(72, 200)
+}
+
+/// Pure clamping helper that keeps a top-left `(x, y)` inside `wa` without ever letting
+/// a window get pushed off-screen or stranded behind a top/left/bottom/right taskbar.
+pub(super) fn clamp_rect_to_work_area(x: i32, y: i32, w: i32, h: i32, wa: RECT) -> (i32, i32) {
+    let max_x = (wa.right - w).max(wa.left);
+    let max_y = (wa.bottom - h).max(wa.top);
+    (x.clamp(wa.left, max_x), y.clamp(wa.top, max_y))
+}
+
+/// Resolves the work area (`rcWork`, excluding taskbar) of the monitor hosting `hwnd`,
+/// falling back cleanly to the primary monitor work area if `hwnd` is null or unavailable.
+pub(super) unsafe fn monitor_work_area_for_window(hwnd: HWND) -> RECT {
+    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
+    let hmon = if !hwnd.is_null() {
+        MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+    } else {
+        ptr::null_mut()
+    };
+    let mut mi = MONITORINFO {
+        cbSize: std::mem::size_of::<MONITORINFO>() as DWORD,
+        ..Default::default()
+    };
+    if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
+        wa = mi.rcWork;
+    } else {
+        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
+    }
+    wa
+}
+
+/// Ensures an existing top-level window remains inside its nearest monitor's work area
+/// (prevents windows stranded off-screen after unplugging an external display or changing resolution).
+pub(super) unsafe fn clamp_window_to_monitor_work_area(hwnd: HWND) {
+    if G_AUDIT_MODE.load(Ordering::Relaxed)
+        || hwnd.is_null()
+        || IsWindow(hwnd) == 0
+        || IsIconic(hwnd) != 0
+    {
+        return;
+    }
+    let mut wr = RECT::default();
+    if GetWindowRect(hwnd, &mut wr) == 0 {
+        return;
+    }
+    let w = (wr.right - wr.left).max(1);
+    let h = (wr.bottom - wr.top).max(1);
+    let wa = monitor_work_area_for_window(hwnd);
+    let (nx, ny) = clamp_rect_to_work_area(wr.left, wr.top, w, h, wa);
+    if nx != wr.left || ny != wr.top {
+        MoveWindow(hwnd, nx, ny, w, h, 1);
+    }
+}
+
 fn compute_window_layout_with_height(style: DWORD, client_h_base: i32) -> (u32, i32, i32, i32, i32) {
     compute_window_layout_for_scale(style, client_h_base, None)
 }
@@ -1135,37 +1205,32 @@ fn compute_window_layout_for_scale(
         let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
         let work_w = (wa.right - wa.left).max(640);
         let work_h = (wa.bottom - wa.top).max(480);
+        let dpi = get_system_dpi().max(96);
 
         let scale = if let Some(forced) = forced_scale {
             forced.clamp(75, 200)
         } else {
-            let dpi = {
-                let d = get_system_dpi();
-                if d >= 96 { d } else { 96 }
-            };
-            let mut sc_pct = ((dpi * 100 + 48) / 96).clamp(90, 200);
-
+            let init_pct = ((dpi * 100 + 48) / 96).clamp(90, 200);
             // Always compute scale against the full expanded height BASE_H so toggling the log panel
             // never alters DPI scale or overflows the screen when expanding.
-            let mut rc = RECT { left: 0, top: 0, right: sc(BASE_W, sc_pct), bottom: sc(BASE_H, sc_pct) };
-            let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
-            let chrome_w = (rc.right - rc.left) - sc(BASE_W, sc_pct);
-            let chrome_h = (rc.bottom - rc.top) - sc(BASE_H, sc_pct);
-
-            let max_cw = (work_w - chrome_w - 24).max(540);
-            let max_ch = (work_h - chrome_h - 24).max(400);
-            let fit_w = ((max_cw as i64 * 100) / BASE_W as i64) as u32;
-            let fit_h = ((max_ch as i64 * 100) / BASE_H as i64) as u32;
-            sc_pct = sc_pct.min(fit_w).min(fit_h).clamp(72, 200);
-            sc_pct
+            let mut rc = RECT { left: 0, top: 0, right: sc(BASE_W, init_pct), bottom: sc(BASE_H, init_pct) };
+            adjust_window_rect_for_dpi(&mut rc, style, 0, dpi);
+            let chrome_w = (rc.right - rc.left) - sc(BASE_W, init_pct);
+            let chrome_h = (rc.bottom - rc.top) - sc(BASE_H, init_pct);
+            compute_auto_scale_pct(work_w, work_h, chrome_w, chrome_h, dpi)
         };
 
         let mut final_rc = RECT { left: 0, top: 0, right: sc(BASE_W, scale), bottom: sc(client_h_base, scale) };
-        let _ = AdjustWindowRectEx(&mut final_rc, style, 0, 0);
+        adjust_window_rect_for_dpi(&mut final_rc, style, 0, dpi);
         let win_w = final_rc.right - final_rc.left;
         let win_h = final_rc.bottom - final_rc.top;
-        let win_x = wa.left + ((work_w - win_w) / 2).max(0);
-        let win_y = wa.top + ((work_h - win_h) / 2).max(0);
+        let (win_x, win_y) = clamp_rect_to_work_area(
+            wa.left + (work_w - win_w) / 2,
+            wa.top + (work_h - win_h) / 2,
+            win_w,
+            win_h,
+            wa,
+        );
         (scale, win_x, win_y, win_w, win_h)
     }
 }
@@ -1178,38 +1243,28 @@ pub(super) unsafe fn subwindow_centered_rect(
     style: DWORD,
 ) -> (i32, i32, i32, i32) {
     let p = G_SCALE_PCT.load(Ordering::Acquire);
+    let dpi = get_dpi_for_window(owner);
     let mut rc = RECT {
         left: 0,
         top: 0,
         right: sc(base_w, p),
         bottom: sc(base_h, p),
     };
-    let _ = AdjustWindowRectEx(&mut rc, style, 0, 0);
+    adjust_window_rect_for_dpi(&mut rc, style, 0, dpi);
     let win_w = rc.right - rc.left;
     let win_h = rc.bottom - rc.top;
 
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let hmon = if !owner.is_null() {
-        MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)
-    } else {
-        ptr::null_mut()
-    };
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as DWORD,
-        ..Default::default()
-    };
-    if !hmon.is_null() && GetMonitorInfoW(hmon, &mut mi) != 0 {
-        wa = mi.rcWork;
-    } else {
-        let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    }
+    let wa = monitor_work_area_for_window(owner);
     let work_w = (wa.right - wa.left).max(1);
     let work_h = (wa.bottom - wa.top).max(1);
-    let x = wa.left + ((work_w - win_w) / 2).max(0);
-    let y = wa.top + ((work_h - win_h) / 2).max(0);
-    let max_x = (wa.right - win_w).max(wa.left);
-    let max_y = (wa.bottom - win_h).max(wa.top);
-    (x.clamp(wa.left, max_x), y.clamp(wa.top, max_y), win_w, win_h)
+    let (x, y) = clamp_rect_to_work_area(
+        wa.left + (work_w - win_w) / 2,
+        wa.top + (work_h - win_h) / 2,
+        win_w,
+        win_h,
+        wa,
+    );
+    (x, y, win_w, win_h)
 }
 
 /// During `--ui-audit --scale=<pct>`, lift Win32's default monitor max-track clamp so `150%` DPI
@@ -3075,5 +3130,63 @@ mod gui_input_tests {
         assert_eq!(ble_off.status, RowVisualStatus::Off);
         assert!(!ble_off.effective_power);
         assert_eq!(ble_off.badge_text, "OFF");
+    }
+
+    #[test]
+    fn test_compute_auto_scale_pct_fits_every_display_class() {
+        // (name, work_w, work_h, chrome_w, chrome_h, dpi)
+        let cases = [
+            ("Netbook 1024x600@100%", 1024, 560, 16, 39, 96u32),
+            ("HD 1280x720@100%", 1280, 672, 16, 39, 96),
+            ("Laptop 1366x768@100%", 1366, 720, 16, 39, 96),
+            ("FHD 1920x1080@100%", 1920, 1032, 16, 39, 96),
+            ("FHD 1920x1080@125%", 1920, 1020, 18, 47, 120),
+            ("FHD 1920x1080@150%", 1920, 1008, 22, 56, 144),
+            ("WUXGA 1920x1200@150%", 1920, 1128, 22, 56, 144),
+            ("Portrait 1080x1920@125%", 1080, 1860, 18, 47, 120),
+            ("4K 3840x2160@150%", 3840, 2088, 22, 56, 144),
+            ("4K 3840x2160@200%", 3840, 2064, 26, 71, 192),
+        ];
+        for (label, work_w, work_h, cw, ch, dpi) in cases {
+            let pct = compute_auto_scale_pct(work_w, work_h, cw, ch, dpi);
+            let outer_w = sc(BASE_W, pct) + cw;
+            let outer_h_expanded = sc(BASE_H, pct) + ch;
+            assert!(
+                outer_w <= work_w && outer_h_expanded <= work_h,
+                "{label}: scaled {outer_w}x{outer_h_expanded} ({pct}%) overflowed work area {work_w}x{work_h}"
+            );
+            assert!((72..=200).contains(&pct), "{label}: out-of-range scale {pct}%");
+        }
+        // Full HD @ 100% keeps native 100%; 4K @ 200% reaches native 200%.
+        assert_eq!(compute_auto_scale_pct(1920, 1032, 16, 39, 96), 100);
+        assert_eq!(compute_auto_scale_pct(3840, 2064, 26, 71, 192), 200);
+    }
+
+    #[test]
+    fn test_clamp_rect_to_work_area_keeps_windows_visible_across_monitors() {
+        // Secondary monitor on negative X coordinates (left of primary) with top taskbar (top=48)
+        let wa_left = RECT { left: -1920, top: 48, right: 0, bottom: 1080 };
+        assert_eq!(
+            clamp_rect_to_work_area(-2100, 10, 900, 620, wa_left),
+            (-1920, 48)
+        );
+        assert_eq!(
+            clamp_rect_to_work_area(-400, 700, 900, 620, wa_left),
+            (-900, 460)
+        );
+
+        // Unplugged monitor: window was at x=2500 on removed monitor, now clamped back to primary
+        let wa_primary = RECT { left: 0, top: 0, right: 1920, bottom: 1032 };
+        assert_eq!(
+            clamp_rect_to_work_area(2500, 1200, 916, 741, wa_primary),
+            (1004, 291)
+        );
+
+        // Oversized window larger than target work area anchors top-left instead of panicking/inverting
+        let wa_tiny = RECT { left: 0, top: 0, right: 800, bottom: 600 };
+        assert_eq!(
+            clamp_rect_to_work_area(100, 100, 1000, 700, wa_tiny),
+            (0, 0)
+        );
     }
 }

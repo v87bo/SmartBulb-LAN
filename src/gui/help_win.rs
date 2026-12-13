@@ -126,6 +126,22 @@ pub(super) unsafe fn refresh_help_window_content() {
 
 unsafe extern "system" fn help_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_GETMINMAXINFO => {
+            if allow_audit_minmaxinfo(lparam) {
+                return 0;
+            }
+            if lparam != 0 {
+                let p = G_SCALE_PCT.load(Ordering::Relaxed);
+                let wa = monitor_work_area_for_window(hwnd);
+                let work_w = (wa.right - wa.left).max(360);
+                let work_h = (wa.bottom - wa.top).max(260);
+                let mmi = &mut *(lparam as *mut MINMAXINFO);
+                mmi.ptMinTrackSize.x = sc(460, p).min(work_w - 32).max(320);
+                mmi.ptMinTrackSize.y = sc(320, p).min(work_h - 32).max(240);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_CREATE => {
             let mut cr = RECT::default();
             GetClientRect(hwnd, &mut cr);
@@ -231,23 +247,29 @@ pub(super) unsafe fn open_help_window(owner: HWND) {
         }
     }
     let p = G_SCALE_PCT.load(Ordering::Acquire);
-    let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
-    let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let w = sc(760, p).min(wa.right - wa.left - 32).max(520);
-    let h = sc(560, p).min(wa.bottom - wa.top - 32).max(400);
-    let x = wa.left + ((wa.right - wa.left) - w) / 2;
-    let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
+    let real_owner = resolve_main_owner(owner);
+    let wa = monitor_work_area_for_window(real_owner);
+    let work_w = (wa.right - wa.left).max(360);
+    let work_h = (wa.bottom - wa.top).max(280);
+    let w = sc(760, p).min(work_w - 32).max(320.min(work_w));
+    let h = sc(560, p).min(work_h - 32).max(240.min(work_h));
+    let (x, y) = clamp_rect_to_work_area(
+        wa.left + (work_w - w) / 2,
+        wa.top + (work_h - h) / 2,
+        w,
+        h,
+        wa,
+    );
 
     let title = to_wide(active_help_title());
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
-    let real_owner = resolve_main_owner(owner);
     let hw = CreateWindowExW(
         0,
         cls_name.as_ptr(),
         title.as_ptr(),
         style,
-        x.max(wa.left),
-        y.max(wa.top),
+        x,
+        y,
         w,
         h,
         real_owner,
