@@ -2378,9 +2378,9 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         // SHARED LOG FOOTER (558..582) — Collapsible Log + Save Log + Live Sync + Energy & Info + Cloud Tools
         // =================================================================
         G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
-        let footer_right = if d.view == MainView::Home { s(548) } else { cw - s(16) };
-        if d.show_log {
-            if d.view != MainView::Home {
+        if d.view != MainView::Home {
+            let footer_right = cw - s(16);
+            if d.show_log {
                 draw_text(
                     mem_dc,
                     t(TextKey::HdrActivityLogDetail),
@@ -2389,22 +2389,21 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                     f_bold,
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
-            }
-        } else {
-            let max_preview = if d.view == MainView::Home { 10 } else { 52 };
-            let preview = if d.view == MainView::Home || d.last_log.is_empty() {
-                t(TextKey::HdrLogHidden).to_string()
             } else {
-                truncate_chars(&d.last_log, max_preview)
-            };
-            draw_text(
-                mem_dc,
-                &preview,
-                RECT { left: s(490), top: s(560), right: footer_right, bottom: s(580) },
-                col_muted(),
-                f_ui,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
+                let preview = if d.last_log.is_empty() {
+                    t(TextKey::HdrLogHidden).to_string()
+                } else {
+                    truncate_chars(&d.last_log, 52)
+                };
+                draw_text(
+                    mem_dc,
+                    &preview,
+                    RECT { left: s(490), top: s(560), right: footer_right, bottom: s(580) },
+                    col_muted(),
+                    f_ui,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
         }
     }
 

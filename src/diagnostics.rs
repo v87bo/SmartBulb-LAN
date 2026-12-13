@@ -172,6 +172,73 @@ pub struct HomeBulbSummaryRow {
     pub time_zone: String,
 }
 
+/// Translates raw Tuya firmware DP identifiers (e.g. `rhythm_mode`, `sleep_mode`, `wakeup_mode`)
+/// into clear, human-readable names in `PT-BR` or `EN`, with a clean `snake_case` -> `Title Case`
+/// fallback for unknown vendor-specific firmware codes.
+pub fn humanize_dp_name(code: &str, lang: Lang) -> String {
+    let pt = lang == Lang::PtBr;
+    let norm = code.trim().to_ascii_lowercase();
+    let known = match norm.as_str() {
+        "rhythm_mode" => Some(if pt { "Ritmo Circadiano" } else { "Circadian Rhythm" }),
+        "sleep_mode" => Some(if pt { "Modo Dormir" } else { "Sleep Mode" }),
+        "wakeup_mode" => Some(if pt { "Modo Despertar" } else { "Wake-Up Mode" }),
+        "power_memory" => Some(if pt { "Memória Pós-Queda" } else { "Power-On Memory" }),
+        "do_not_disturb" => Some(if pt { "Não Perturbe" } else { "Do Not Disturb" }),
+        "switch_led" => Some(if pt { "Liga/Desliga" } else { "Power Switch" }),
+        "work_mode" => Some(if pt { "Modo de Luz" } else { "Light Mode" }),
+        "bright_value" | "bright_value_v2" => Some(if pt { "Brilho" } else { "Brightness" }),
+        "temp_value" | "temp_value_v2" => Some(if pt { "Temperatura (K)" } else { "Color Temp" }),
+        "colour_data" | "colour_data_v2" => Some(if pt { "Cor RGB" } else { "RGB Color" }),
+        "scene_data" | "scene_data_v2" => Some(if pt { "Cenas" } else { "Scenes" }),
+        "countdown" | "countdown_1" => Some(if pt { "Timer Regressivo" } else { "Countdown Timer" }),
+        "music_data" => Some(if pt { "Sinc. Música" } else { "Music Sync" }),
+        "control_data" => Some(if pt { "Controle Contínuo" } else { "Live Control" }),
+        "dreamlight_scene_mode" => Some(if pt { "Cenas Dinâmicas" } else { "Dynamic Scenes" }),
+        "dreamlightmic_music_data" => Some(if pt { "Música (Microfone)" } else { "Mic Music Sync" }),
+        "switch_gradient" | "switch_off_gradient" => {
+            Some(if pt { "Transição Suave" } else { "Fade Transition" })
+        }
+        "lightpixel_number_set" => Some(if pt { "Qtd. de Pixels" } else { "Pixel Count" }),
+        "cycle_timing" => Some(if pt { "Agenda Cíclica" } else { "Cycle Schedule" }),
+        "random_timing" => Some(if pt { "Agenda Aleatória" } else { "Random Schedule" }),
+        "cur_power" => Some(if pt { "Potência (W)" } else { "Live Power (W)" }),
+        "cur_voltage" => Some(if pt { "Tensão (V)" } else { "Voltage (V)" }),
+        "cur_current" => Some(if pt { "Corrente (mA)" } else { "Current (mA)" }),
+        "add_ele" => Some(if pt { "Energia Acumulada" } else { "Cumulative Energy" }),
+        "min_brightness" => Some(if pt { "Brilho Mínimo" } else { "Min Brightness" }),
+        "max_brightness" => Some(if pt { "Brilho Máximo" } else { "Max Brightness" }),
+        "led_type" | "led_type_1" => Some(if pt { "Tipo de LED" } else { "LED Type" }),
+        "night_light" | "night_mode" => Some(if pt { "Luz Noturna" } else { "Night Light" }),
+        _ => None,
+    };
+    if let Some(label) = known {
+        return label.to_string();
+    }
+
+    // Fallback: convert unknown snake_case/kebab-case identifiers into readable Title Case
+    let mut words: Vec<String> = Vec::new();
+    for part in norm.split(['_', '-']).filter(|p| !p.is_empty()) {
+        if matches!(part, "v1" | "v2" | "v3") {
+            words.push(part.to_string());
+        } else if matches!(part, "rgb" | "cct" | "led" | "ble" | "lan" | "dp" | "dps" | "ir" | "rf" | "pir" | "mic") {
+            words.push(part.to_ascii_uppercase());
+        } else {
+            let mut chars = part.chars();
+            if let Some(first) = chars.next() {
+                let mut w = String::new();
+                w.extend(first.to_uppercase());
+                w.push_str(chars.as_str());
+                words.push(w);
+            }
+        }
+    }
+    if words.is_empty() {
+        code.trim().to_string()
+    } else {
+        words.join(" ")
+    }
+}
+
 /// Builds a presentation-agnostic [`StructuredDoc`] for one bulb's technical details (`EN` / `PT-BR`).
 pub fn build_device_info_doc(
     info: &DeviceFullInfo,
@@ -236,12 +303,15 @@ pub fn build_device_info_doc(
     };
 
     let mut numeric_dps: Vec<&str> = Vec::new();
-    let mut named_dps: Vec<&str> = Vec::new();
+    let mut named_dps: Vec<String> = Vec::new();
     for k in active_dp_keys {
         if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) {
             numeric_dps.push(k.as_str());
         } else if !k.is_empty() {
-            named_dps.push(k.as_str());
+            let label = humanize_dp_name(k, lang);
+            if !named_dps.contains(&label) {
+                named_dps.push(label);
+            }
         }
     }
     let dps_lbl = if !numeric_dps.is_empty() {
@@ -390,7 +460,7 @@ pub fn build_device_info_doc(
             sec.rows.insert(
                 3,
                 InfoRow::new(
-                    if pt { "Extras (Firmware)" } else { "Extra DPs (Cloud)" },
+                    if pt { "Recursos do Firmware" } else { "Firmware Features" },
                     extra,
                     InfoStatus::Muted,
                 ),
@@ -1253,5 +1323,19 @@ mod tests {
         assert!(plain.contains("1. Quarto"));
         let md = doc.to_markdown();
         assert!(md.contains("#### Resumo da Casa"));
+    }
+
+    #[test]
+    fn test_humanize_dp_name_translates_and_titlecases_fallback() {
+        assert_eq!(humanize_dp_name("rhythm_mode", Lang::PtBr), "Ritmo Circadiano");
+        assert_eq!(humanize_dp_name("sleep_mode", Lang::PtBr), "Modo Dormir");
+        assert_eq!(humanize_dp_name("wakeup_mode", Lang::PtBr), "Modo Despertar");
+        assert_eq!(humanize_dp_name("power_memory", Lang::PtBr), "Memória Pós-Queda");
+        assert_eq!(humanize_dp_name("rhythm_mode", Lang::En), "Circadian Rhythm");
+        assert_eq!(humanize_dp_name("sleep_mode", Lang::En), "Sleep Mode");
+        assert_eq!(humanize_dp_name("wakeup_mode", Lang::En), "Wake-Up Mode");
+        // Unknown vendor snake_case falls back cleanly without raw underscores
+        assert_eq!(humanize_dp_name("fade_in_speed_v2", Lang::PtBr), "Fade In Speed v2");
+        assert_eq!(humanize_dp_name("custom_rgb_effect", Lang::En), "Custom RGB Effect");
     }
 }
