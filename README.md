@@ -53,7 +53,7 @@ Download the latest portable ZIP from **[GitHub Releases](https://github.com/v87
 
 ## Why SmartBulb-LAN?
 
-Most smart bulbs force you through slow mobile apps or heavy Electron/Python runtimes. **SmartBulb-LAN** compiles into two tiny (~1.8 MB), zero-runtime native executables (`SmartBulbLAN.exe` and `SmartBulbLAN-CLI.exe`) written in pure Rust with direct Win32 UI, native WinHTTP TLS 1.3/HTTP/2, Windows WinRT Bluetooth LE, and a clean cross-OS CLI (`Windows`, `Linux`, and `macOS`).
+Most smart bulbs force you through slow mobile apps or heavy Electron/Python runtimes. **SmartBulb-LAN** compiles into two tiny (~2.0 MB GUI / ~1.6 MB CLI), zero-runtime native executables (`SmartBulbLAN.exe` and `SmartBulbLAN-CLI.exe`) written in pure Rust with direct Win32 UI, native WinHTTP TLS 1.3/HTTP/2, Windows WinRT Bluetooth LE, and a clean cross-OS CLI (`Windows`, `Linux`, and `macOS`).
 
 ### Compatible Hardware
 Works with standard **Tuya Wi-Fi + BLE RGBCW / CCT / White** smart bulbs (protocol **v3.3**, **v3.4**, and **v3.5**, DP profiles `v1` `1..7` and `v2` `20..26, 34`), including many white-label brands such as Ekaza, Positivo Casa Inteligente, Elgin, Zemismart, Geonav, Treatlife, LSC Smart Connect, Merkury, and Feit.

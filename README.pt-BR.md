@@ -53,7 +53,7 @@ Baixe o arquivo ZIP portátil mais recente em **[GitHub Releases](https://github
 
 ## Por que SmartBulb-LAN?
 
-A maioria das lâmpadas inteligentes obriga o uso de apps móveis lentos ou runtimes pesados em Electron/Python. O **SmartBulb-LAN** compila em dois executáveis nativos minúsculos (~1,8 MB) escritos em Rust puro com interface Win32 direta, WinHTTP TLS 1.3/HTTP/2 nativo, Bluetooth LE WinRT e uma CLI multi-plataforma limpa (**Windows, Linux e macOS**).
+A maioria das lâmpadas inteligentes obriga o uso de apps móveis lentos ou runtimes pesados em Electron/Python. O **SmartBulb-LAN** compila em dois executáveis nativos minúsculos (~2,0 MB GUI / ~1,6 MB CLI) escritos em Rust puro com interface Win32 direta, WinHTTP TLS 1.3/HTTP/2 nativo, Bluetooth LE WinRT e uma CLI multi-plataforma limpa (**Windows, Linux e macOS**).
 
 ### Hardware Compatível
 Compatível com lâmpadas inteligentes Wi-Fi + BLE **RGBCW / CCT / Branco** padrão Tuya (**v3.3**, **v3.4** e **v3.5**, perfis de DPs `v1` `1..7` e `v2` `20..26, 34`), incluindo marcas white-label como Ekaza, Positivo Casa Inteligente, Elgin, Zemismart, Geonav, Treatlife, LSC Smart Connect, Merkury e Feit.

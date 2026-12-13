@@ -701,6 +701,27 @@ pub fn sanitize_log_message(raw: &str) -> String {
     out.trim().to_string()
 }
 
+/// Case-insensitive whole-word ASCII matcher (prevents `"disabled"`/`"enabled"` from matching
+/// `"ble"`, `"language"` from matching `"lan"`, or `"total"`/`"rotate"` from matching `"ota"`).
+fn contains_ascii_word(haystack_lower: &str, word_lower: &str) -> bool {
+    if word_lower.is_empty() || haystack_lower.len() < word_lower.len() {
+        return false;
+    }
+    let bytes = haystack_lower.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack_lower[start..].find(word_lower) {
+        let idx = start + rel;
+        let end = idx + word_lower.len();
+        let left_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
 /// Infers RFC 5424 severity and a concise component tag (`LAN`, `CLOUD`, `BLE`, `SYNC`, `AI-GUARD`, `ERR`, ...)
 /// from existing free-form log messages.
 pub fn infer_severity_and_tag(msg: &str) -> (LogSeverity, &'static str) {
@@ -728,7 +749,7 @@ pub fn infer_severity_and_tag(msg: &str) -> (LogSeverity, &'static str) {
         || low.contains("circuit")
         || low.contains("paused")
         || low.contains("429")
-        || low.contains("waf")
+        || contains_ascii_word(&low, "waf")
         || low.contains("offline")
         || low.contains("cooldown")
     {
@@ -749,33 +770,40 @@ pub fn infer_severity_and_tag(msg: &str) -> (LogSeverity, &'static str) {
     } else if low.contains("live sync")
         || low.contains("omnipulse")
         || low.contains("sync specs")
-        || low.contains("crdt")
+        || contains_ascii_word(&low, "crdt")
         || low.contains("pulse")
     {
         "SYNC"
-    } else if low.contains("ble") || low.contains("bluetooth") || low.contains("gatt") {
+    } else if contains_ascii_word(&low, "ble")
+        || low.contains("bluetooth")
+        || contains_ascii_word(&low, "gatt")
+    {
         "BLE"
+    } else if low.contains("energy")
+        || low.contains("energia")
+        || low.contains("watt")
+        || low.contains("kwh")
+    {
+        "ENERGY"
     } else if low.contains("cloud")
         || low.contains("openapi")
         || low.contains("tuya dev")
-        || low.contains("qr")
-        || low.contains("waf")
+        || contains_ascii_word(&low, "qr")
+        || contains_ascii_word(&low, "waf")
         || low.contains("429")
         || low.contains("firmware")
-        || low.contains("ota")
+        || contains_ascii_word(&low, "ota")
     {
         "CLOUD"
-    } else if low.contains("lan")
+    } else if contains_ascii_word(&low, "lan")
         || low.contains("scan")
-        || low.contains("udp")
-        || low.contains("tcp")
+        || contains_ascii_word(&low, "udp")
+        || contains_ascii_word(&low, "tcp")
         || low.contains("v3.3")
         || low.contains("v3.4")
         || low.contains("v3.5")
     {
         "LAN"
-    } else if low.contains("energy") || low.contains("watt") || low.contains("kwh") {
-        "ENERGY"
     } else if low.contains("config")
         || low.contains("export")
         || low.contains("import")
@@ -1258,6 +1286,16 @@ mod tests {
         let e2 = LogEntry::from_raw("SECURITY LOCKOUT: 5 invalid 2FA attempts");
         assert_eq!(e2.severity, LogSeverity::Sec);
         assert_eq!(e2.component, "AI-GUARD");
+
+        // Whole-word guard: "disabled"/"enabled" must NOT trigger [BLE], "Language" must NOT trigger [LAN], "total" must NOT trigger [CLOUD] (ota)
+        let e_eng_off = LogEntry::from_raw("Energy monitoring disabled: live sampling & disk writes paused");
+        assert_eq!(e_eng_off.component, "ENERGY");
+        let e_eng_on = LogEntry::from_raw("Energy monitoring enabled: live wattage tracking resumed");
+        assert_eq!(e_eng_on.component, "ENERGY");
+        let e_lang = LogEntry::from_raw("Language switched to PT-BR");
+        assert_eq!(e_lang.component, "APP");
+        let e_ble = LogEntry::from_raw("BLE GATT probe ok");
+        assert_eq!(e_ble.component, "BLE");
 
         let report = build_unified_bug_report(&BugReportInput {
             os_label: "Windows x86_64".to_string(),
