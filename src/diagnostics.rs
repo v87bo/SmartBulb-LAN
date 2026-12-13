@@ -235,10 +235,28 @@ pub fn build_device_info_doc(
         )
     };
 
-    let dps_lbl = if active_dp_keys.is_empty() {
-        if pt { "Ainda não lido" } else { "Not read yet" }.to_string()
+    let mut numeric_dps: Vec<&str> = Vec::new();
+    let mut named_dps: Vec<&str> = Vec::new();
+    for k in active_dp_keys {
+        if !k.is_empty() && k.bytes().all(|b| b.is_ascii_digit()) {
+            numeric_dps.push(k.as_str());
+        } else if !k.is_empty() {
+            named_dps.push(k.as_str());
+        }
+    }
+    let dps_lbl = if !numeric_dps.is_empty() {
+        numeric_dps.join(", ")
+    } else if !named_dps.is_empty() {
+        named_dps.join(", ")
+    } else if pt {
+        "Ainda não lido".to_string()
     } else {
-        active_dp_keys.join(", ")
+        "Not read yet".to_string()
+    };
+    let extra_cloud_dps: Option<String> = if !numeric_dps.is_empty() && !named_dps.is_empty() {
+        Some(named_dps.join(", "))
+    } else {
+        None
     };
 
     let tz_cloud = if info.time_zone.is_empty() {
@@ -366,6 +384,19 @@ pub fn build_device_info_doc(
             ],
         ),
     ];
+
+    if let Some(extra) = extra_cloud_dps {
+        if let Some(sec) = sections.get_mut(2) {
+            sec.rows.insert(
+                3,
+                InfoRow::new(
+                    if pt { "Extras (Firmware)" } else { "Extra DPs (Cloud)" },
+                    extra,
+                    InfoStatus::Muted,
+                ),
+            );
+        }
+    }
 
     if !info.notes.is_empty() {
         let note_rows = info

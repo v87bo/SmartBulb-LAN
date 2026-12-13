@@ -292,10 +292,18 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                 qs.is_error = false;
                 if cfg.has_qr_session() {
                     qs.is_ok = true;
-                    qs.status = "Saved BYOC QR session active! Click [Fetch Devices (Session)] or generate a new QR.".to_string();
+                    qs.status = if i18n::active_lang() == Lang::PtBr {
+                        "Sessão QR salva ativa! Clique em [Buscar Lâmpadas (Sessão)] ou gere um novo QR.".to_string()
+                    } else {
+                        "Saved BYOC QR session active! Click [Fetch Devices (Session)] or generate a new QR.".to_string()
+                    };
                 } else {
                     qs.is_ok = false;
-                    qs.status = "Optional BYOC QR Login: enter your own Client ID, Schema & User Code (auto-saved), then click [Generate QR Code].".to_string();
+                    qs.status = if i18n::active_lang() == Lang::PtBr {
+                        "Login QR independente (sem vínculo com a Tuya/Smart Life). Credenciais e uso por sua conta e risco (Licença MIT).".to_string()
+                    } else {
+                        "Independent BYOC QR Login (not affiliated with Tuya/Smart Life). Credentials & use at your own risk (MIT License).".to_string()
+                    };
                 }
             }
             0

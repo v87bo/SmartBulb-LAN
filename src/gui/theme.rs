@@ -106,9 +106,9 @@ const DARK_THEME: ThemeColors = ThemeColors {
     btn_nav_bg: rgb(37, 63, 110),
     btn_nav_fg: rgb(255, 255, 255),
     btn_nav_border: rgb(95, 115, 145),
-    btn_theme_bg: rgb(180, 83, 9),
-    btn_theme_fg: rgb(255, 255, 255),
-    btn_theme_border: rgb(245, 158, 11),
+    btn_theme_bg: rgb(42, 47, 60),
+    btn_theme_fg: rgb(253, 230, 138),
+    btn_theme_border: rgb(95, 108, 134),
 };
 
 const LIGHT_THEME: ThemeColors = ThemeColors {
