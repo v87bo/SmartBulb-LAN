@@ -1036,7 +1036,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                     format!("\r\nRelease notes: {}\r\n", ota.target.desc)
                 };
                 let prompt = format!(
-                    "A firmware update is available for this bulb:\r\n\r\nModule: {} (channel {})\r\nCurrent version: {}\r\nNew version: {}{}\r\nWARNING: Do NOT turn off power to the bulb during the firmware update! Interrupting power can damage the bulb.\r\n\r\nStart OTA firmware update now?",
+                    "A firmware update is available for this bulb:\r\n\r\nModule: {} (channel {})\r\nCurrent version: {}\r\nNew version: {}{}\r\nWARNING: Do NOT turn off power to the bulb during the firmware update! Interrupting power can damage the bulb.\r\nProceed at your own risk — SmartBulb-LAN is provided \"AS IS\" under the MIT License without warranty.\r\n\r\nStart OTA firmware update now?",
                     ota.target.type_desc,
                     ota.target.channel,
                     ota.target.current_version,

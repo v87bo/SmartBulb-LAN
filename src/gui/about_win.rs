@@ -96,7 +96,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 add_tooltip(h_tip, hwnd, h_st, "Opt-in Start with Windows via standard Startup\\SmartBulb-LAN.lnk (--tray). Zero Windows Registry writes!");
                 add_tooltip(h_tip, hwnd, h_ai, "Authorize local AI / MCP access via capture-shielded 2FA code (zero disk files, 5-attempt lockout, instant Revoke).");
                 add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
-                add_tooltip(h_tip, hwnd, h_rel, "Support SmartBulb-LAN: GitHub Sponsors (github.com/sponsors/v87bo), Ko-fi (ko-fi.com/v87bo) or Pix (v87bo@proton.me).");
+                add_tooltip(h_tip, hwnd, h_rel, "Support SmartBulb-LAN: GitHub Sponsors (github.com/sponsors/v87bo), Ko-fi (ko-fi.com/v87bo), PayPal or Pix (v87bo@proton.me).");
                 add_tooltip(h_tip, hwnd, h_cfg, "Open the local folder containing smartbulb_config.json in Windows Explorer.");
                 add_tooltip(h_tip, hwnd, h_sav, "Save a complete, automatically redacted bug report (.txt) with environment, last 250 logs & Flight Recorder spans.");
             }

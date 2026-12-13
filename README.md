@@ -198,6 +198,7 @@ cargo build --locked --release --bin SmartBulbLAN-CLI
 
 * **GitHub Sponsors:** [github.com/sponsors/v87bo](https://github.com/sponsors/v87bo)
 * **Ko-fi:** [ko-fi.com/v87bo](https://ko-fi.com/v87bo)
+* **PayPal:** `v87bo@proton.me`
 * **Pix (Brazil):** `v87bo@proton.me`
 * **Contact Email:** `v87bo@proton.me` *(for security vulnerabilities, please use [GitHub Security Advisories](https://github.com/v87bo/SmartBulb-LAN/security/advisories/new) or email directly)*
 
@@ -211,6 +212,14 @@ cargo build --locked --release --bin SmartBulbLAN-CLI
   * [RustCrypto](https://github.com/RustCrypto) (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), [`magic-akari/ecb`](https://github.com/magic-akari/ecb), [`rust-random`](https://github.com/rust-random) (`getrandom`, `rand_core`), [`dalek-cryptography/subtle`](https://github.com/dalek-cryptography/subtle), [Microsoft `windows-rs`](https://github.com/microsoft/windows-rs), [`serde`](https://github.com/serde-rs/serde) & [`serde_json`](https://github.com/serde-rs/json), [`crc32fast`](https://github.com/srijs/rust-crc32fast), and [`qrcode-rust`](https://github.com/kennytm/qrcode-rust).
 * **Protocol Specifications & Open-Source Community:**
   * [TuyaOpen / `tuya-ble-sdk`](https://github.com/tuya/tuya-ble-sdk) & [`tuya-device-sharing-sdk`](https://github.com/tuya/tuya-device-sharing-sdk), [TinyTuya](https://github.com/jasonacox/tinytuya), [TuyaAPI](https://github.com/codetheweb/tuyapi), [Home Assistant](https://www.home-assistant.io/) / [LocalTuya](https://github.com/rospogrigio/localtuya), and **IETF RFC 4279 & RFC 5246** (TLS 1.2 PSK).
+
+## Disclaimer & Limitation of Liability
+
+* **"AS IS" Software (MIT License):** SmartBulb-LAN is provided **"AS IS"**, without warranty of any kind, express or implied. In no event shall the author or contributors be liable for any claim, damages, or other liability arising from the use of this software (see [LICENSE](LICENSE)).
+* **Hardware, Firmware OTA & Raw DPs:** You use SmartBulb-LAN entirely at your own risk. The author is not responsible for hardware damage, bricked devices (e.g., interrupted OTA firmware updates), electrical issues, unbinding, or unintended behavior from custom Raw DP commands.
+* **Third-Party Accounts & Trademarks:** SmartBulb-LAN is an independent open-source project not affiliated with, endorsed by, or sponsored by Tuya Inc. or any bulb manufacturer. You supply your own credentials (BYOK/BYOC) and are solely responsible for complying with third-party Terms of Service, API quotas, and policies.
+* **Energy Monitor Estimates:** Calibrated wattage and cost projections are informational estimates only and do not replace certified power meters or utility billing.
+* **Optional AI / MCP Automation:** Local AI/MCP access is OFF by default and strictly opt-in; every action executed under an approved 2FA session is the sole responsibility of the user.
 
 ## License
 

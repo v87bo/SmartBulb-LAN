@@ -48,3 +48,7 @@ SmartBulb-LAN is engineered as a **100% local-first, zero-telemetry** native Rus
 3. **Never include personal secrets** (real LAN/WAN IPs, MAC addresses, Device IDs, `local_key`s, Wi-Fi passwords, or Tuya Cloud keys/tokens).
 
 You will receive an acknowledgment within **72 hours**, and we will coordinate a fix and disclosure timeline with you once confirmed.
+
+## No Warranty & Scope
+
+SmartBulb-LAN is an independent, free open-source project provided **"AS IS"** under the [MIT License](LICENSE), without warranty of any kind. While its architecture is engineered to align with recognized cryptographic, transport, logging, and application security standards (NIST SP 800-38D / 800-132, RFC 8446 / 5246 / 4279 / 3339 / 5424, OWASP ASVS / CWE-117), it is **not** formally lab-certified (e.g., FIPS 140-3, ISO 27001, or commercial Authenticode signing). Use of this software — including optional Cloud APIs, Firmware OTA updates, Raw DP commands, and opt-in AI/MCP automation — is solely at the user's own risk.

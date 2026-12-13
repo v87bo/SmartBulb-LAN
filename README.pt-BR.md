@@ -198,6 +198,7 @@ O **SmartBulb-LAN** é 100% gratuito, open-source (MIT) e sem anúncios. Se o pr
 
 * **GitHub Sponsors:** [github.com/sponsors/v87bo](https://github.com/sponsors/v87bo)
 * **Ko-fi:** [ko-fi.com/v87bo](https://ko-fi.com/v87bo)
+* **PayPal:** `v87bo@proton.me`
 * **Pix (Brasil):** chave e-mail `v87bo@proton.me`
 * **E-mail de Contato:** `v87bo@proton.me` *(para vulnerabilidades de segurança, prefira [GitHub Security Advisories](https://github.com/v87bo/SmartBulb-LAN/security/advisories/new) ou envie diretamente por e-mail)*
 
@@ -211,6 +212,14 @@ O **SmartBulb-LAN** é 100% gratuito, open-source (MIT) e sem anúncios. Se o pr
   * [RustCrypto](https://github.com/RustCrypto) (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), [`magic-akari/ecb`](https://github.com/magic-akari/ecb), [`rust-random`](https://github.com/rust-random) (`getrandom`, `rand_core`), [`dalek-cryptography/subtle`](https://github.com/dalek-cryptography/subtle), [Microsoft `windows-rs`](https://github.com/microsoft/windows-rs), [`serde`](https://github.com/serde-rs/serde) e [`serde_json`](https://github.com/serde-rs/json), [`crc32fast`](https://github.com/srijs/rust-crc32fast) e [`qrcode-rust`](https://github.com/kennytm/qrcode-rust).
 * **Especificações de Protocolo e Comunidade Open-Source:**
   * [TuyaOpen / `tuya-ble-sdk`](https://github.com/tuya/tuya-ble-sdk) e [`tuya-device-sharing-sdk`](https://github.com/tuya/tuya-device-sharing-sdk), [TinyTuya](https://github.com/jasonacox/tinytuya), [TuyaAPI](https://github.com/codetheweb/tuyapi), [Home Assistant](https://www.home-assistant.io/) / [LocalTuya](https://github.com/rospogrigio/localtuya) e **IETF RFC 4279 e RFC 5246** (TLS 1.2 PSK).
+
+## Isenção de Responsabilidade
+
+* **Software "NO ESTADO EM QUE SE ENCONTRA" (Licença MIT):** O SmartBulb-LAN é fornecido **"AS IS"**, sem garantias de qualquer natureza, expressas ou implícitas. Em nenhuma hipótese o autor ou colaboradores serão responsáveis por quaisquer danos, prejuízos ou reclamações decorrentes do uso deste software (veja [LICENSE](LICENSE)).
+* **Hardware, Firmware OTA & Comandos Raw DP:** O uso é integralmente por sua conta e risco. O autor não se responsabiliza por danos físicos ou elétricos, inutilização de lâmpadas (ex.: interrupção durante atualização de firmware OTA), desvinculação (Unbind) ou efeitos inesperados de comandos Raw DP manuais.
+* **Contas de Terceiros & Marcas:** Projeto independente, sem vínculo, afiliação ou patrocínio da Tuya Inc. ou de qualquer fabricante. O usuário fornece suas próprias credenciais (BYOK/BYOC) e é o único responsável por cumprir os Termos de Uso, políticas e cotas de API de terceiros.
+* **Estimativas do Monitor de Energia:** Os valores de potência e projeção de custo calculados por modelo calibrado são estimativas informativas e não substituem medidores certificados nem faturas da concessionária.
+* **Automação Opcional por IA / MCP:** O acesso local por IA/MCP nasce desligado por padrão; todas as ações realizadas durante uma sessão 2FA aprovada são de responsabilidade exclusiva do usuário.
 
 ## Licença
 

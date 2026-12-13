@@ -37,10 +37,11 @@ Local Wi-Fi LAN (`< 20 ms`), BYOK Tuya Cloud, Bluetooth LE & Zero-File 2FA AI/MC
 
 ---
 
-## 5. License, Credits & Support
+## 5. License, Credits, Support & Disclaimer
 - **License:** 100% Free & Open-Source under the **MIT License** — Copyright (c) 2026 **Jaefferson Queiroz**.
 - **Repository:** [GitHub — v87bo/SmartBulb-LAN](https://github.com/v87bo/SmartBulb-LAN)
-- **Support the Project:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · Pix / Contact: `v87bo@proton.me`
+- **Support the Project:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · PayPal / Pix / Contact: `v87bo@proton.me`
+- **Disclaimer (MIT \"AS IS\"):** Provided **\"AS IS\"** without warranty of any kind. Not affiliated with Tuya Inc. or any bulb manufacturer. Use at your own risk — the author is not liable for hardware/OTA/Raw DP issues, third-party accounts/quotas, informational-only Energy estimates, or user-approved AI/MCP actions.
 - **Pure-Rust Crates:** RustCrypto (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), `ecb`, `getrandom`, `rand_core`, `subtle`, `windows-rs`, `serde`/`serde_json`, `crc32fast`, and `qrcode`. Full notices in `THIRD_PARTY_NOTICES.md`.
 - **Protocol References:** TuyaOpen (`tuya-ble-sdk`, `tuya-device-sharing-sdk`), TinyTuya, TuyaAPI, Home Assistant / LocalTuya, and IETF RFC 4279 / 5246 / 8446.
 ";
@@ -80,10 +81,11 @@ Controle local via Wi-Fi LAN (`< 20 ms`), Nuvem Tuya BYOK, Bluetooth LE e acesso
 
 ---
 
-## 5. Licença, Créditos & Apoio
+## 5. Licença, Créditos, Apoio & Isenção de Responsabilidade
 - **Licença:** 100% Gratuito & Open-Source sob a **Licença MIT** — Copyright (c) 2026 **Jaefferson Queiroz**.
 - **Repositório:** [GitHub — v87bo/SmartBulb-LAN](https://github.com/v87bo/SmartBulb-LAN)
-- **Apoie o Projeto:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · Pix / Contato: `v87bo@proton.me`
+- **Apoie o Projeto:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · PayPal / Pix / Contato: `v87bo@proton.me`
+- **Isenção de Responsabilidade (MIT \"AS IS\"):** Fornecido **no estado em que se encontra**, sem garantias de qualquer tipo. Sem afiliação com a Tuya Inc. ou fabricantes. Uso por sua conta e risco — o autor não se responsabiliza por danos de hardware/OTA/Raw DP, contas ou cotas de terceiros, estimativas informativas de energia ou ações de IA/MCP autorizadas pelo usuário.
 - **Crates Rust:** RustCrypto (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), `ecb`, `getrandom`, `rand_core`, `subtle`, `windows-rs`, `serde`/`serde_json`, `crc32fast` e `qrcode`. Avisos completos em `THIRD_PARTY_NOTICES.md`.
 - **Referências de Protocolo:** TuyaOpen (`tuya-ble-sdk`, `tuya-device-sharing-sdk`), TinyTuya, TuyaAPI, Home Assistant / LocalTuya e IETF RFC 4279 / 5246 / 8446.
 ";
