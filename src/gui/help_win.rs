@@ -26,8 +26,9 @@ Local Wi-Fi LAN (`< 20 ms`), BYOK Tuya Cloud, Bluetooth LE & Zero-File 2FA AI/MC
 - **Smart Brightness:** Preserves active mode (`White`, `RGB Color`, or `Animated Scene`) without kicking you back to white. Press `ENTER` in any numeric field to apply.
 - **System Tray & Live Sync:** Closing `[X]` hides to the System Tray (`--tray`, ~1–4 MB RAM). Right-click the tray icon for the Quick Control Flyout. `Live Sync` tracks external changes (phone app / Alexa / wall switch) via LAN TCP push + adaptive Cloud Pulse.
 - **Energy & Info (`Ctrl+E`):** Tracks live watts (`cur_power` DP or calibrated LED curve), Daily/Weekly/Monthly/Yearly charts, configurable currency cost, 7-day Cloud backfill, and structured technical diagnostics.
+- **Raw DP (Advanced — optional):** Not needed for daily use. Sends direct Tuya Data Points (`DP ID` + `Value` as `true`/`false`, integer, text, or JSON — press `ENTER`). Common v2 examples: `20=true` (Power), `21=white` (Mode), `22=500` (Bright 10..1000), `23=0` (Warm 2700K), `26=60` (60s Timer), `34=true` (Do Not Disturb — stays OFF after a power outage). Check your bulb's IDs in `Energy & Info` (`Active DPs`) or `Cloud Tools -> Insights`; avoid guessing unknown IDs.
 - **GUI Shortcuts:** `F5` Refresh · `F1` Guide · `Ctrl+T` Dark/Light Theme · `Ctrl+E` Energy & Info · `ESC` Back / Close.
-- **Global Hotkeys (opt-in, default OFF):** `Ctrl+Alt+L` Toggle Power · `Ctrl+Alt+Up/Down` Brightness ±15%.
+- **Global Hotkeys (opt-in, default OFF):** `Ctrl+Alt+L` Toggle Power · `Ctrl+Alt+Up/Down` Brightness ±15% (hold to ramp smoothly).
 - **Start with Windows (opt-in, default OFF):** Standard `Startup\\SmartBulb-LAN.lnk` (`--tray`) with zero Registry writes.
 
 ## 4. Security, AI Access (2FA) & Bug Reports
@@ -70,8 +71,9 @@ Controle local via Wi-Fi LAN (`< 20 ms`), Nuvem Tuya BYOK, Bluetooth LE e acesso
 - **Brilho Inteligente:** Mantém o modo ativo (`Branco`, `Cor RGB` ou `Cena`) sem voltar para branco estático. Aperte `ENTER` em qualquer campo numérico para aplicar.
 - **Bandeja do Sistema & Live Sync:** Fechar no `[X]` recolhe para a bandeja (`--tray`, ~1–4 MB de RAM). Clique com o botão direito no ícone para abrir o Painel Rápido. O `Sync` acompanha mudanças feitas pelo celular, Alexa ou interruptor.
 - **Energia & Info (`Ctrl+E`):** Potência ao vivo (`cur_power` ou curva LED calibrada), gráficos Diário/Semanal/Mensal/Anual, custo na sua moeda, histórico 7d da Nuvem e tabela técnica estruturada.
+- **DP Bruto (Avançado — opcional):** Não é necessário no dia a dia. Envia comandos diretos do protocolo Tuya (`DP ID` + `Valor` em `true`/`false`, número, texto ou JSON — aperte `ENTER`). Exemplos v2 comuns: `20=true` (Liga/Desliga), `21=white` (Modo), `22=500` (Brilho 10..1000), `23=0` (Quente 2700K), `26=60` (Timer 60s), `34=true` (Não Perturbe — não acende sozinha após queda de energia). Veja os DPs da sua lâmpada em `Energia & Info` (`DPs Ativos`) ou `Cloud Tools -> Insights`; evite testar IDs desconhecidos.
 - **Atalhos no App:** `F5` Atualizar · `F1` Guia · `Ctrl+T` Tema Claro/Escuro · `Ctrl+E` Energia & Info · `ESC` Voltar / Fechar.
-- **Atalhos Globais (opcional, padrão OFF):** `Ctrl+Alt+L` Ligar/Desligar · `Ctrl+Alt+↑/↓` Brilho ±15%.
+- **Atalhos Globais (opcional, padrão OFF):** `Ctrl+Alt+L` Ligar/Desligar · `Ctrl+Alt+↑/↓` Brilho ±15% (segure para ajustar continuamente).
 - **Iniciar com o Windows (opcional, padrão OFF):** Atalho padrão `Startup\\SmartBulb-LAN.lnk` (`--tray`), zero escrita no Registro do Windows.
 
 ## 4. Segurança, Acesso IA (2FA) & Relatório de Bugs

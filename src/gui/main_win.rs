@@ -347,7 +347,14 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 add_tooltip(h_tip, hwnd, h_btn_pick, "Open Windows RGB Color Picker.");
                 add_tooltip(h_tip, hwnd, h_btn_scn, "Apply selected scene scaled to current brightness.");
                 add_tooltip(h_tip, hwnd, h_btn_tmr, "Set countdown timer in minutes (or press ENTER).");
-                add_tooltip(h_tip, hwnd, h_btn_raw, "Send any custom DP ID/code + bool/int/string/JSON value.");
+                let raw_dp_tip = if i18n::active_lang() == Lang::PtBr {
+                    "Modo Avançado (DP Bruto — opcional no dia a dia).\r\nEnvia um Data Point Tuya direto (bool, número, texto ou JSON) e aperte ENTER:\r\n• 20 = true/false (Ligar/Desligar)  • 22 = 10..1000 (Brilho)\r\n• 23 = 0..1000 (Temp)  • 26 = 60 (Timer seg)  • 34 = true (Não Perturbe)\r\nVeja os DPs da sua lâmpada em Energia & Info (DPs Ativos) ou aperte F1."
+                } else {
+                    "Advanced Mode (Raw DP — not needed for daily use).\r\nSend a direct Tuya Data Point (bool, int, text, or JSON) and press ENTER:\r\n• 20 = true/false (Power)  • 22 = 10..1000 (Bright)\r\n• 23 = 0..1000 (Temp)  • 26 = 60 (Timer sec)  • 34 = true (Do Not Disturb)\r\nCheck your bulb's IDs in Energy & Info (Active DPs) or press F1."
+                };
+                add_tooltip(h_tip, hwnd, h_raw_id, raw_dp_tip);
+                add_tooltip(h_tip, hwnd, h_raw_val, raw_dp_tip);
+                add_tooltip(h_tip, hwnd, h_btn_raw, raw_dp_tip);
             }
 
             let any_configured = cfg.bulbs.iter().any(|b| {
