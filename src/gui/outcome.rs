@@ -254,6 +254,7 @@ pub(super) unsafe fn apply_work_outcome_to_ui(hwnd: HWND, out: WorkOutcome, fini
         }
         if let Some(ref sess) = out.save_qr_session {
             sess.save_into_config(&mut st.cfg);
+            clear_qr_session_expired();
             should_autosave = true;
         }
         if let Some(ref v) = out.set_mac {

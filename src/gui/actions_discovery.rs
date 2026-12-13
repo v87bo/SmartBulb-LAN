@@ -80,13 +80,21 @@ pub(super) fn dispatch_scan_lan(cfg: AppConfig) {
             };
 
             if let Some(mut sess) = QrSession::from_config(&cfg) {
-                if let Ok(qdevs) = tuya_sharing::fetch_qr_devices(&mut sess) {
-                    out.save_qr_session = Some(sess);
-                    out.sync_cloud_source_ids = Some((
-                        "qr".to_string(),
-                        qdevs.iter().map(|d| d.device_id.clone()).collect(),
-                    ));
-                    absorb_cloud_devices(qdevs, "qr");
+                match tuya_sharing::fetch_qr_devices(&mut sess) {
+                    Ok(qdevs) => {
+                        clear_qr_session_expired();
+                        out.save_qr_session = Some(sess);
+                        out.sync_cloud_source_ids = Some((
+                            "qr".to_string(),
+                            qdevs.iter().map(|d| d.device_id.clone()).collect(),
+                        ));
+                        absorb_cloud_devices(qdevs, "qr");
+                    }
+                    Err(e) => {
+                        if tuya_sharing::is_token_expired_error(&e) {
+                            mark_qr_session_expired(false);
+                        }
+                    }
                 }
             }
             if cfg.has_cloud_credentials() {
@@ -317,6 +325,7 @@ fn sync_one_bulb_specs(
         match tuya_sharing::query_qr_cloud_full(sess, &bcfg.device_id, prof) {
             Ok((dps, online)) => {
                 drop(g);
+                clear_qr_session_expired();
                 u.set_profile = Some(prof.clone());
                 u.set_online = Some(online);
                 u.new_dps = Some(dps);
@@ -332,6 +341,9 @@ fn sync_one_bulb_specs(
                 true
             }
             Err(e) => {
+                if tuya_sharing::is_token_expired_error(&e) {
+                    mark_qr_session_expired(true);
+                }
                 *note = format!("Cloud QR: {e}");
                 if verbose {
                     vlogs.push(format!("Cloud QR Specs Sync ERROR: {e}"));

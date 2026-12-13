@@ -832,6 +832,20 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             }
             0
         }
+        WM_LBUTTONUP => {
+            if is_qr_session_expired() {
+                let x = (lparam as i32 & 0xFFFF) as i16 as i32;
+                let y = ((lparam as i32 >> 16) & 0xFFFF) as i16 as i32;
+                let p = G_SCALE_PCT.load(Ordering::Relaxed);
+                let busy = UI.with(|c| c.borrow().as_ref().is_some_and(|s| s.busy));
+                let hit_right = if ai_consent::banner_status().is_some() { sc(484, p) } else { sc(550, p) };
+                if !busy && x >= sc(24, p) && x <= hit_right && y >= sc(40, p) && y <= sc(66, p) {
+                    open_qr_window(hwnd);
+                    return 0;
+                }
+            }
+            0
+        }
         WM_LBUTTONDBLCLK => {
             let x = (lparam as i32 & 0xFFFF) as i16 as i32;
             let y = ((lparam as i32 >> 16) & 0xFFFF) as i16 as i32;
@@ -949,6 +963,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
         }
         WM_APP_QR_KEEPALIVE => {
             if let Some(sess) = qr_keepalive_out().lock().ok().and_then(|mut s| s.take()) {
+                clear_qr_session_expired();
                 let log_upd = UI.with(|cell| {
                     let mut g = cell.borrow_mut();
                     let st = g.as_mut()?;
@@ -962,6 +977,47 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 });
                 if let Some((hl, txt)) = log_upd {
                     sync_log_control(hl, &txt);
+                }
+            }
+            0
+        }
+        WM_APP_QR_EXPIRED => {
+            let has_qr = UI.with(|cell| cell.borrow().as_ref().is_some_and(|st| st.cfg.has_qr_session()));
+            if !has_qr {
+                clear_qr_session_expired();
+                return 0;
+            }
+            let interactive = wparam != 0;
+            let first_alert = !G_QR_EXPIRED_BALLOON_SHOWN.swap(true, Ordering::AcqRel);
+            if first_alert {
+                let log_upd = UI.with(|cell| {
+                    cell.borrow_mut().as_mut().map(|st| {
+                        st.push_log("Cloud QR warning: session expired and could not auto-refresh — click the amber banner or open [Cloud / QR Setup] -> [QR Login] to reconnect.".to_string())
+                    })
+                });
+                if let Some((hl, txt)) = log_upd {
+                    sync_log_control(hl, &txt);
+                }
+                if !G_AUDIT_MODE.load(Ordering::Relaxed) && !G_DEMO_MODE.load(Ordering::Relaxed) {
+                    tray_show_info_balloon(hwnd, t(TextKey::QrExpiredTitle), t(TextKey::QrExpiredBalloon));
+                }
+            }
+            InvalidateRect(hwnd, ptr::null(), 0);
+            if interactive
+                && !G_AUDIT_MODE.load(Ordering::Relaxed)
+                && !G_DEMO_MODE.load(Ordering::Relaxed)
+                && !G_QR_EXPIRED_PROMPTED.swap(true, Ordering::AcqRel)
+            {
+                let w_msg = to_wide(t(TextKey::QrExpiredPrompt));
+                let w_cap = to_wide(t(TextKey::QrExpiredTitle));
+                let ans = MessageBoxW(
+                    hwnd,
+                    w_msg.as_ptr(),
+                    w_cap.as_ptr(),
+                    MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND,
+                );
+                if ans == IDYES {
+                    open_qr_window(hwnd);
                 }
             }
             0

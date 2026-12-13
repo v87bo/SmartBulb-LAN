@@ -626,7 +626,7 @@ pub fn is_qr_session_due_for_refresh(session: &QrSession) -> bool {
     session.expire_ms <= now.saturating_add(QR_REFRESH_LEAD_MS)
 }
 
-fn is_token_expired_error(err: &str) -> bool {
+pub fn is_token_expired_error(err: &str) -> bool {
     let low = err.to_ascii_lowercase();
     low.contains("(1010)")
         || low.contains("(\"1010\")")
@@ -639,6 +639,8 @@ fn is_token_expired_error(err: &str) -> bool {
         || low.contains("token invalid")
         || low.contains("token is expired")
         || low.contains("token expired")
+        || low.contains("session expired")
+        || low.contains("missing refresh token")
         || low.contains("sign invalid")
 }
 
@@ -1424,6 +1426,8 @@ mod tests {
         assert!(is_token_expired_error("QR Sharing API error (\"1010\"): token is expired"));
         assert!(is_token_expired_error("QR Sharing API error (1011): token is invalid"));
         assert!(is_token_expired_error("QR Sharing API error (9999): token expired"));
+        assert!(is_token_expired_error("Missing refresh token. Sign in again via [QR Login (BYOC)]."));
+        assert!(is_token_expired_error("Session expired on server"));
         assert!(!is_token_expired_error("QR Sharing API error (1106): permission deny"));
 
         let prof = DeviceProfile::default();

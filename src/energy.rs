@@ -619,23 +619,33 @@ impl EnergyLedger {
         let total_on_secs: f64 = bars.iter().map(|b| b.on_secs).sum();
         let peak_wh = bars.iter().map(|b| b.wh).fold(0.0f64, f64::max);
 
-        // Compute monthly projection normalized from the active window
+        // Compute monthly projection normalized by actual elapsed active days in the active window
+        // (prevents Yearly 12m from treating a partial month like 5 recorded days as 30 full days).
+        let today_key = format!("{:04}-{:02}-{:02}", now_local.year, now_local.month, now_local.day);
+        let today_frac = (((now_local.hour as f64) + (now_local.minute as f64) / 60.0) / 24.0)
+            .clamp(1.0 / 24.0, 1.0);
         let elapsed_days = match period {
-            EnergyPeriod::Daily => {
-                let hrs = (now_local.hour as f64) + (now_local.minute as f64) / 60.0;
-                (hrs / 24.0).max(1.0 / 24.0)
-            }
+            EnergyPeriod::Daily => today_frac,
             EnergyPeriod::Weekly => {
-                let active_days = bars.iter().filter(|b| b.wh > 0.001).count().max(1) as f64;
-                active_days.min(7.0)
+                let d: f64 = bars
+                    .iter()
+                    .filter(|b| b.wh > 0.001)
+                    .map(|b| if b.key == today_key { today_frac } else { 1.0 })
+                    .sum();
+                d.clamp(today_frac, 7.0)
             }
             EnergyPeriod::Monthly => {
-                let active_days = bars.iter().filter(|b| b.wh > 0.001).count().max(1) as f64;
-                active_days.min(30.0)
+                let d: f64 = bars
+                    .iter()
+                    .filter(|b| b.wh > 0.001)
+                    .map(|b| if b.key == today_key { today_frac } else { 1.0 })
+                    .sum();
+                d.clamp(today_frac, 30.0)
             }
             EnergyPeriod::Yearly => {
-                let active_months = bars.iter().filter(|b| b.wh > 0.001).count().max(1) as f64;
-                active_months * 30.0
+                let prefixes: Vec<String> = bars.iter().map(|b| format!("{}-", b.key)).collect();
+                let d = self.effective_active_days_in_months(bulb_keys, &prefixes, &today_key, today_frac);
+                d.clamp(today_frac, 365.0)
             }
         };
         let projected_monthly_kwh = if total_kwh > 0.0 {
@@ -702,6 +712,32 @@ impl EnergyLedger {
             }
         }
         (wh, on_s)
+    }
+
+    fn effective_active_days_in_months(
+        &self,
+        bulb_keys: &[String],
+        month_prefixes: &[String],
+        today_key: &str,
+        today_frac: f64,
+    ) -> f64 {
+        let mut day_totals: HashMap<&str, f64> = HashMap::new();
+        for bk in bulb_keys {
+            if let Some(h) = self.bulbs.get(bk) {
+                for (dkey, &wh) in &h.daily_wh {
+                    if wh > 0.0 && month_prefixes.iter().any(|p| dkey.starts_with(p.as_str())) {
+                        *day_totals.entry(dkey.as_str()).or_insert(0.0) += wh;
+                    }
+                }
+            }
+        }
+        let mut total_days = 0.0f64;
+        for (dkey, wh) in day_totals {
+            if wh > 0.001 {
+                total_days += if dkey == today_key { today_frac } else { 1.0 };
+            }
+        }
+        total_days
     }
 }
 
@@ -1050,6 +1086,44 @@ mod tests {
         let yearly = ledger.build_chart_series(&keys, EnergyPeriod::Yearly, 0.85, now_local);
         assert_eq!(yearly.bars.len(), 12);
         assert!((yearly.bars[11].wh - 200.0).abs() < 0.01); // both 29 & 30 Nov fall in Nov/26
+    }
+
+    #[test]
+    fn test_monthly_projection_consistent_between_30d_and_12m() {
+        // Reproduces real-world bug: 5 recorded days in December totaling $0.03 at $1.00/kWh
+        // (6 Wh/day * 5 days = 30 Wh = 0.03 kWh -> $0.18/month).
+        // Both Monthly (30d) AND Yearly (12m) MUST report $0.18/month (never $0.03/month!).
+        let mut ledger = EnergyLedger::default();
+        let h = ledger.bulbs.entry("id:b1".to_string()).or_default();
+        for day in 8..=12u8 {
+            h.daily_wh.insert(format!("2026-12-{day:02}"), 6.0);
+            h.daily_on_secs.insert(format!("2026-12-{day:02}"), 3600.0);
+        }
+        let now_local = LocalDateTime {
+            year: 2026,
+            month: 12,
+            day: 13,
+            hour: 2,
+            minute: 0,
+            second: 0,
+            weekday: 0,
+        };
+        let keys = vec!["id:b1".to_string()];
+        let weekly = ledger.build_chart_series(&keys, EnergyPeriod::Weekly, 1.0, now_local);
+        let monthly = ledger.build_chart_series(&keys, EnergyPeriod::Monthly, 1.0, now_local);
+        let yearly = ledger.build_chart_series(&keys, EnergyPeriod::Yearly, 1.0, now_local);
+
+        assert!((weekly.projected_monthly_cost_brl - 0.18).abs() < 0.001, "weekly={}", weekly.projected_monthly_cost_brl);
+        assert!((monthly.projected_monthly_cost_brl - 0.18).abs() < 0.001, "monthly={}", monthly.projected_monthly_cost_brl);
+        assert!((yearly.projected_monthly_cost_brl - 0.18).abs() < 0.001, "yearly={}", yearly.projected_monthly_cost_brl);
+
+        // Partial current day (today at 12:00 = 0.5 day with 3.0 Wh) keeps projection steady at $0.18/mo!
+        ledger.bulbs.get_mut("id:b1").unwrap().daily_wh.insert("2026-12-13".to_string(), 3.0);
+        let noon_local = LocalDateTime { hour: 12, minute: 0, ..now_local };
+        let m_noon = ledger.build_chart_series(&keys, EnergyPeriod::Monthly, 1.0, noon_local);
+        let y_noon = ledger.build_chart_series(&keys, EnergyPeriod::Yearly, 1.0, noon_local);
+        assert!((m_noon.projected_monthly_cost_brl - 0.18).abs() < 0.001, "m_noon={}", m_noon.projected_monthly_cost_brl);
+        assert!((y_noon.projected_monthly_cost_brl - 0.18).abs() < 0.001, "y_noon={}", y_noon.projected_monthly_cost_brl);
     }
 
     #[test]

@@ -425,6 +425,7 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                 let upd = UI.with(|cell| {
                     cell.borrow_mut().as_mut().map(|st| {
                         st.cfg.clear_qr_session();
+                        clear_qr_session_expired();
                         maybe_save_config(&st.cfg);
                         let (hl, txt) = st.push_log(
                             "BYOC QR session signed out locally (LAN IP, Local Key, Cloud profile & custom colors preserved!).".to_string(),
@@ -593,13 +594,18 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                                 None,
                                 Some(fetch_gen),
                             ),
-                            Err(e) => post_qr_ui_update(
-                                format!("Session expired or error: {e}. Click [Generate QR Code] to sign in again."),
-                                false,
-                                true,
-                                None,
-                                Some(fetch_gen),
-                            ),
+                            Err(e) => {
+                                if tuya_sharing::is_token_expired_error(&e) {
+                                    mark_qr_session_expired(false);
+                                }
+                                post_qr_ui_update(
+                                    format!("Session expired or error: {e}. Click [Generate QR Code] to sign in again."),
+                                    false,
+                                    true,
+                                    None,
+                                    Some(fetch_gen),
+                                );
+                            }
                         }
                     });
                 } else {

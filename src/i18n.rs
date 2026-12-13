@@ -403,6 +403,12 @@ pub enum TextKey {
     RoutesSubPrefix,
     RoutesBtnClear,
     RoutesBtnDone,
+
+    // Cloud QR session expiration visible alerts
+    QrExpiredBanner,
+    QrExpiredTitle,
+    QrExpiredBalloon,
+    QrExpiredPrompt,
 }
 
 /// Returns the static localized string for `(lang, key)`.
@@ -962,6 +968,15 @@ pub fn tr(lang: Lang, key: TextKey) -> &'static str {
         (PtBr, RoutesBtnClear) => "Limpar Overrides",
         (En, RoutesBtnDone) => "Done",
         (PtBr, RoutesBtnDone) => "Concluir",
+
+        (En, QrExpiredBanner) => "! Cloud QR session expired — click here to sign in again",
+        (PtBr, QrExpiredBanner) => "! Login QR expirado — clique aqui para refazer o Login QR",
+        (En, QrExpiredTitle) => "Cloud QR Session Expired",
+        (PtBr, QrExpiredTitle) => "Login QR Expirado",
+        (En, QrExpiredBalloon) => "Your Cloud QR session expired. Click the warning banner or open Cloud / QR -> QR Login.",
+        (PtBr, QrExpiredBalloon) => "Sua sessão do Login QR expirou. Clique no aviso ou abra Nuvem / QR -> Login QR.",
+        (En, QrExpiredPrompt) => "Your Cloud QR (Smart Life / Tuya Smart) session expired and could not be auto-refreshed.\r\n\r\nOpen QR Login now to scan a new code?",
+        (PtBr, QrExpiredPrompt) => "Sua sessão do Login QR (Smart Life / Tuya Smart) expirou e não pôde ser renovada automaticamente.\r\n\r\nAbrir o Login QR agora para escanear um novo código?",
     }
 }
 

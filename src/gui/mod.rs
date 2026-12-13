@@ -118,6 +118,7 @@ const WM_APP_ENERGY_DONE: UINT = WM_APP + 12;
 const WM_APP_BLE_PROBE_DONE: UINT = WM_APP + 13;
 const WM_APP_AI_REVOKED: UINT = WM_APP + 15;
 const WM_APP_AI_CONNECTED: UINT = WM_APP + 16;
+const WM_APP_QR_EXPIRED: UINT = WM_APP + 17;
 
 /// Repaints a window AND all of its child controls safely even when `WS_CLIPCHILDREN` is set.
 /// Avoids stale owner-drawn sibling buttons (e.g. Energy period tabs or Options toggles) while
@@ -457,6 +458,48 @@ fn qr_keepalive_out() -> &'static Mutex<Option<QrSession>> {
     QR_KEEPALIVE_OUT.get_or_init(|| Mutex::new(None))
 }
 static G_QR_KEEPALIVE_BUSY: AtomicBool = AtomicBool::new(false);
+static G_QR_SESSION_EXPIRED: AtomicBool = AtomicBool::new(false);
+static G_QR_EXPIRED_PROMPTED: AtomicBool = AtomicBool::new(false);
+static G_QR_EXPIRED_BALLOON_SHOWN: AtomicBool = AtomicBool::new(false);
+
+pub(super) fn is_qr_session_expired() -> bool {
+    G_QR_SESSION_EXPIRED.load(Ordering::Acquire)
+}
+
+/// Flags the saved Cloud QR session as expired from any thread and wakes the main UI thread
+/// to show the persistent amber header banner, a 1-time tray alert, and (for foreground clicks)
+/// an actionable prompt to reopen `[QR Login]`.
+pub(super) fn mark_qr_session_expired(foreground_interactive: bool) {
+    G_QR_SESSION_EXPIRED.store(true, Ordering::Release);
+    let hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+    if !hw.is_null() {
+        unsafe {
+            PostMessageW(
+                hw,
+                WM_APP_QR_EXPIRED,
+                usize::from(foreground_interactive),
+                0,
+            );
+        }
+    }
+}
+
+/// Clears the expired Cloud QR warning state after a fresh QR login, successful refresh, or logout.
+pub(super) fn clear_qr_session_expired() {
+    let was = G_QR_SESSION_EXPIRED.swap(false, Ordering::AcqRel);
+    G_QR_EXPIRED_PROMPTED.store(false, Ordering::Release);
+    G_QR_EXPIRED_BALLOON_SHOWN.store(false, Ordering::Release);
+    if was {
+        let hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+        if !hw.is_null() {
+            unsafe {
+                if IsWindow(hw) != 0 {
+                    InvalidateRect(hw, ptr::null(), 0);
+                }
+            }
+        }
+    }
+}
 
 struct BleProbeOutcome {
     gen: u32,
@@ -718,14 +761,23 @@ unsafe fn trigger_qr_keepalive_if_needed() {
         return;
     }
     thread::spawn(move || {
-        if let Ok(true) = tuya_sharing::refresh_qr_session_if_needed(&mut sess) {
-            if let Ok(mut slot) = qr_keepalive_out().lock() {
-                *slot = Some(sess);
+        match tuya_sharing::refresh_qr_session_if_needed(&mut sess) {
+            Ok(true) => {
+                clear_qr_session_expired();
+                if let Ok(mut slot) = qr_keepalive_out().lock() {
+                    *slot = Some(sess);
+                }
+                let hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
+                if !hw.is_null() {
+                    unsafe {
+                        PostMessageW(hw, WM_APP_QR_KEEPALIVE, 0, 0);
+                    }
+                }
             }
-            let hw = G_MAIN_HWND.load(Ordering::Acquire) as HWND;
-            if !hw.is_null() {
-                unsafe {
-                    PostMessageW(hw, WM_APP_QR_KEEPALIVE, 0, 0);
+            Ok(false) => {}
+            Err(e) => {
+                if tuya_sharing::is_token_expired_error(&e) {
+                    mark_qr_session_expired(false);
                 }
             }
         }
@@ -2449,11 +2501,15 @@ fn execute_send_for_bulb(
         };
         match tuya_sharing::send_qr_cloud_dps_with_profile(sess, &cfg.device_id, &built.dps, &cfg.profile) {
             Ok(msg) => {
+                clear_qr_session_expired();
                 upd.mark_cloud_source = Some("qr".to_string());
                 apply_non_lan(upd, logs, msg);
                 true
             }
             Err(e) => {
+                if tuya_sharing::is_token_expired_error(&e) {
+                    mark_qr_session_expired(true);
+                }
                 logs.push(format!("Cloud QR ERROR: {e}"));
                 false
             }

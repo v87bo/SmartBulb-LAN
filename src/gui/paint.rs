@@ -1614,8 +1614,15 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         // =================================================================
         // SHARED HEADER CARD (y: 12..66)
         // =================================================================
+        let qr_expired = is_qr_session_expired();
         G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-        draw_round_box(mem_dc, RECT { left: s(16), top: s(12), right: cw - s(16), bottom: s(66) }, col_card(), col_border(), rad);
+        draw_round_box(
+            mem_dc,
+            RECT { left: s(16), top: s(12), right: cw - s(16), bottom: s(66) },
+            col_card(),
+            if qr_expired && !d.busy { col_amber() } else { col_border() },
+            rad,
+        );
         let ai_active = ai_consent::banner_status();
         let header_title = if G_DEMO_MODE.load(Ordering::Relaxed) {
             format!(
@@ -1753,12 +1760,23 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 }
             }
         };
+        let sub_display: &str = if qr_expired && !d.busy {
+            t(TextKey::QrExpiredBanner)
+        } else {
+            &sub
+        };
+        let sub_col = if (qr_expired && !d.busy) || d.busy || (d.via_raw == "ble" && d.ble_probe_busy) {
+            col_amber()
+        } else {
+            col_muted()
+        };
+        let sub_font = if qr_expired && !d.busy { f_bold } else { f_ui };
         draw_text(
             mem_dc,
-            &sub,
+            sub_display,
             RECT { left: s(28), top: s(42), right: header_text_right, bottom: s(63) },
-            if d.busy || (d.via_raw == "ble" && d.ble_probe_busy) { col_amber() } else { col_muted() },
-            f_ui,
+            sub_col,
+            sub_font,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
 

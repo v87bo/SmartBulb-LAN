@@ -571,31 +571,39 @@ fn run_reconciler_loop(hwnd_raw: usize) {
                         .iter()
                         .map(|b| (b.device_id.clone(), b.profile.clone()))
                         .collect();
-                    if let Ok(mut batch) = tuya_sharing::query_qr_cloud_batch_status(sess, &req_targets) {
-                        let mut refreshed = if sess.expire_ms != prev_exp {
-                            Some(sess.clone())
-                        } else {
-                            None
-                        };
-                        for b in &qr_eligible {
-                            let key_low = b.device_id.to_ascii_lowercase();
-                            if let Some((dps, online)) = batch.remove(&key_low) {
-                                if let Some(tr) = trackers.get_mut(&key_low) {
-                                    tr.fail_streak = 0;
+                    match tuya_sharing::query_qr_cloud_batch_status(sess, &req_targets) {
+                        Ok(mut batch) => {
+                            clear_qr_session_expired();
+                            let mut refreshed = if sess.expire_ms != prev_exp {
+                                Some(sess.clone())
+                            } else {
+                                None
+                            };
+                            for b in &qr_eligible {
+                                let key_low = b.device_id.to_ascii_lowercase();
+                                if let Some((dps, online)) = batch.remove(&key_low) {
+                                    if let Some(tr) = trackers.get_mut(&key_low) {
+                                        tr.fail_streak = 0;
+                                    }
+                                    synced_ids.insert(key_low);
+                                    push_live_update(
+                                        hwnd_raw,
+                                        LiveSyncUpdate {
+                                            bulb_index: b.bulb_index,
+                                            device_id: b.device_id.clone(),
+                                            source: "Cloud QR",
+                                            dps: Some(dps),
+                                            online: Some(online),
+                                            proto_ver: None,
+                                            refreshed_qr: refreshed.take(),
+                                        },
+                                    );
                                 }
-                                synced_ids.insert(key_low);
-                                push_live_update(
-                                    hwnd_raw,
-                                    LiveSyncUpdate {
-                                        bulb_index: b.bulb_index,
-                                        device_id: b.device_id.clone(),
-                                        source: "Cloud QR",
-                                        dps: Some(dps),
-                                        online: Some(online),
-                                        proto_ver: None,
-                                        refreshed_qr: refreshed.take(),
-                                    },
-                                );
+                            }
+                        }
+                        Err(e) => {
+                            if tuya_sharing::is_token_expired_error(&e) {
+                                mark_qr_session_expired(false);
                             }
                         }
                     }
@@ -832,6 +840,11 @@ fn run_cloud_push_loop(hwnd_raw: usize) {
                                 refreshed_qr: Some(sess.clone()),
                             },
                         );
+                    }
+                }
+                if let crate::cloud_push::PushSessionStopReason::NetworkOrFirewall(ref err_msg) = reason {
+                    if tuya_sharing::is_token_expired_error(err_msg) {
+                        mark_qr_session_expired(false);
                     }
                 }
                 reason

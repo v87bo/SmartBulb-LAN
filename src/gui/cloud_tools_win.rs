@@ -830,6 +830,7 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
                         let old_rt = sess.refresh_token.clone();
                         match tuya_sharing::fetch_qr_scenes(&mut sess) {
                             Ok(scenes) => {
+                                clear_qr_session_expired();
                                 let refreshed = if sess.access_token != old_at || sess.refresh_token != old_rt {
                                     Some(sess)
                                 } else {
@@ -861,15 +862,20 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
                                     renamed_bulb: None,
                                 }
                             }
-                            Err(e) => CloudToolsOutcome {
-                                gen,
-                                status_badge: "QR SCENES FAILED".to_string(),
-                                report_text: format!("Failed to load Smart Life Tap-to-Run scenes:\r\n{e}"),
-                                main_log_line: format!("Cloud Tools: Load QR Scenes failed ({e})."),
-                                loaded_scenes: None,
-                                refreshed_qr: None,
-                                renamed_bulb: None,
-                            },
+                            Err(e) => {
+                                if tuya_sharing::is_token_expired_error(&e) {
+                                    mark_qr_session_expired(true);
+                                }
+                                CloudToolsOutcome {
+                                    gen,
+                                    status_badge: "QR SCENES FAILED".to_string(),
+                                    report_text: format!("Failed to load Smart Life Tap-to-Run scenes:\r\n{e}"),
+                                    main_log_line: format!("Cloud Tools: Load QR Scenes failed ({e})."),
+                                    loaded_scenes: None,
+                                    refreshed_qr: None,
+                                    renamed_bulb: None,
+                                }
+                            }
                         }
                     });
                 }
@@ -904,6 +910,7 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
                         let old_rt = sess.refresh_token.clone();
                         match tuya_sharing::trigger_qr_scene(&mut sess, &scene.home_id, &scene.scene_id) {
                             Ok(msg) => {
+                                clear_qr_session_expired();
                                 let refreshed = if sess.access_token != old_at || sess.refresh_token != old_rt {
                                     Some(sess)
                                 } else {
@@ -922,15 +929,20 @@ unsafe extern "system" fn cloud_tools_wnd_proc(
                                     renamed_bulb: None,
                                 }
                             }
-                            Err(e) => CloudToolsOutcome {
-                                gen,
-                                status_badge: "SCENE ERROR".to_string(),
-                                report_text: format!("Failed to trigger scene '{}':\r\n{e}", scene.name),
-                                main_log_line: format!("Cloud Tools: trigger scene '{}' failed ({e}).", scene.name),
-                                loaded_scenes: None,
-                                refreshed_qr: None,
-                                renamed_bulb: None,
-                            },
+                            Err(e) => {
+                                if tuya_sharing::is_token_expired_error(&e) {
+                                    mark_qr_session_expired(true);
+                                }
+                                CloudToolsOutcome {
+                                    gen,
+                                    status_badge: "SCENE ERROR".to_string(),
+                                    report_text: format!("Failed to trigger scene '{}':\r\n{e}", scene.name),
+                                    main_log_line: format!("Cloud Tools: trigger scene '{}' failed ({e}).", scene.name),
+                                    loaded_scenes: None,
+                                    refreshed_qr: None,
+                                    renamed_bulb: None,
+                                }
+                            }
                         }
                     });
                 }

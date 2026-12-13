@@ -150,6 +150,7 @@ pub(super) fn dispatch_query_state(
                 };
                 match tuya_sharing::query_qr_cloud_status_only(sess, &bcfg.device_id, &bcfg.profile) {
                     Ok((dps, online)) => {
+                        clear_qr_session_expired();
                         logs.push(format!(
                             "Live State Cloud QR (Online={}): {}",
                             if online { "Yes" } else { "NO/OFFLINE" },
@@ -161,6 +162,9 @@ pub(super) fn dispatch_query_state(
                         true
                     }
                     Err(e) => {
+                        if tuya_sharing::is_token_expired_error(&e) {
+                            mark_qr_session_expired(true);
+                        }
                         logs.push(format!("Cloud QR ERROR: {e}"));
                         false
                     }
