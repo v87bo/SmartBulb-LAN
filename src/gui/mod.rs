@@ -180,6 +180,7 @@ const ID_BTN_TEMP_4500: u16 = 121;
 const ID_BTN_TEMP_6500: u16 = 123;
 const ID_ACT_APPLY_BRIGHT: u16 = 124;
 const ID_BTN_SAVE_LOG: u16 = 128;
+const ID_BTN_TOGGLE_RAW_DP: u16 = 129;
 
 const ID_BTN_COLOR_PICK: u16 = 130;
 const ID_BTN_COL_RED: u16 = 131;
@@ -857,6 +858,9 @@ struct GuiState {
     h_timer: usize,
     h_raw_id: usize,
     h_raw_val: usize,
+    h_btn_raw: usize,
+    h_btn_toggle_raw_dp: usize,
+    show_raw_dp: bool,
 
     // Tela 1 (Home Dashboard) controls
     home_ctrls: Vec<usize>,

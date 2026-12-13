@@ -217,6 +217,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             let h_raw_id = create_child(hwnd, "EDIT", "20", WS_BORDER | ES_AUTOHSCROLL | ES_CENTER | WS_TABSTOP, s(108), s(498), s(46), s(24), ID_EDIT_RAW_ID, f_mono);
             let h_raw_val = create_child(hwnd, "EDIT", "true", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, s(316), s(498), s(236), s(24), ID_EDIT_RAW_VAL, f_mono);
             let h_btn_raw = mk_btn(560, 496, 102, 28, ID_BTN_SEND_RAW, true);
+            let h_btn_toggle_raw_dp = mk_btn(26, 496, 134, 28, ID_BTN_TOGGLE_RAW_DP, false);
 
             // Collapsible Activity Log toggle, Save Log, Live Sync, Energy & Info, and Cloud Tools (always visible on Tela 1 & 2)
             let h_btn_toggle_log = mk_btn(16, 559, 72, 22, ID_BTN_TOGGLE_LOG, false);
@@ -291,9 +292,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 h_tmr_15 as usize,
                 h_tmr_60 as usize,
                 h_tmr_0 as usize,
-                h_raw_id as usize,
-                h_raw_val as usize,
-                h_btn_raw as usize,
+                h_btn_toggle_raw_dp as usize,
             ];
             let detail_single_only_ctrls = vec![
                 h_ip as usize,
@@ -355,6 +354,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 add_tooltip(h_tip, hwnd, h_raw_id, raw_dp_tip);
                 add_tooltip(h_tip, hwnd, h_raw_val, raw_dp_tip);
                 add_tooltip(h_tip, hwnd, h_btn_raw, raw_dp_tip);
+                add_tooltip(h_tip, hwnd, h_btn_toggle_raw_dp, raw_dp_tip);
             }
 
             let any_configured = cfg.bulbs.iter().any(|b| {
@@ -438,6 +438,9 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 h_timer: h_timer as usize,
                 h_raw_id: h_raw_id as usize,
                 h_raw_val: h_raw_val as usize,
+                h_btn_raw: h_btn_raw as usize,
+                h_btn_toggle_raw_dp: h_btn_toggle_raw_dp as usize,
+                show_raw_dp: false,
                 home_ctrls,
                 home_scroll_up: h_home_scroll_up as usize,
                 home_scroll_dn: h_home_scroll_dn as usize,
@@ -1328,6 +1331,14 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         });
                         sync_main_window_height(hwnd);
                         InvalidateRect(hwnd, ptr::null(), 0);
+                    }
+                    ID_BTN_TOGGLE_RAW_DP => {
+                        UI.with(|cell| {
+                            if let Some(st) = cell.borrow_mut().as_mut() {
+                                st.show_raw_dp = !st.show_raw_dp;
+                            }
+                        });
+                        apply_view_visibility(hwnd);
                     }
                     ID_BTN_SAVE_LOG => {
                         if !G_AUDIT_MODE.load(Ordering::Relaxed) {

@@ -530,9 +530,9 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
 
     if let Some(cap_dir) = audit_capture_dir().lock().ok().and_then(|g| g.clone()) {
         if cw > 0 && ch > 0 {
-            // Give DWM ~35ms to composite freshly opened subwindows before PrintWindow snapshot
+            // Give DWM ~80ms to composite freshly shown/moved child buttons before PrintWindow snapshot
             // (zero overhead during normal CI `--ui-audit` when `--capture-dir` is unset).
-            thread::sleep(Duration::from_millis(35));
+            thread::sleep(Duration::from_millis(80));
             pump_messages();
             let redact_rects: Vec<[i32; 4]> = controls
                 .iter()
@@ -737,6 +737,12 @@ pub(super) fn run_ui_audit(
                 .is_some_and(|s| s.view == MainView::BulbControl && s.cfg.active_bulb_index == 0)
         });
         windows.push(inspect_window(hwnd, "Main_BulbControl", scale_pct));
+        // Also audit the opt-in Advanced Raw DP drawer expanded (ensures zero overflow/overlap when opened), then collapse it back.
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_TOGGLE_RAW_DP as usize), 0);
+        pump_messages();
+        windows.push(inspect_window(hwnd, "Main_BulbControl_RawDpOpen", scale_pct));
+        SendMessageW(hwnd, WM_COMMAND, ((BN_CLICKED as usize) << 16) | (ID_BTN_TOGGLE_RAW_DP as usize), 0);
+        pump_messages();
 
         // 2. Interactive tests on Tela 2A: Via / Sync / Proto dropdowns, sliders & capability gating
         let handles = UI.with(|c| {

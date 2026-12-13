@@ -205,6 +205,11 @@ pub(super) unsafe fn apply_view_visibility(hwnd: HWND) {
             st.colour_ctrls.clone(),
             st.scene_ctrls.clone(),
             st.timer_ctrls.clone(),
+            st.show_raw_dp,
+            st.h_raw_id,
+            st.h_raw_val,
+            st.h_btn_raw,
+            st.h_btn_toggle_raw_dp,
         ))
     });
     let Some((
@@ -238,6 +243,11 @@ pub(super) unsafe fn apply_view_visibility(hwnd: HWND) {
         col_c,
         scn_c,
         tmr_c,
+        show_raw_dp,
+        h_raw_id,
+        h_raw_val,
+        h_btn_raw,
+        h_btn_toggle_raw_dp,
     )) = snap
     else {
         return;
@@ -329,6 +339,26 @@ pub(super) unsafe fn apply_view_visibility(hwnd: HWND) {
         }
     }
 
+    // Advanced Raw DP controls stay hidden by default until explicitly toggled open on Tela 2
+    let raw_open = is_detail && show_raw_dp;
+    set_vis(h_raw_id, raw_open);
+    set_vis(h_raw_val, raw_open);
+    set_vis(h_btn_raw, raw_open);
+    if is_detail && h_btn_toggle_raw_dp != 0 {
+        let lbl = to_wide(t(if show_raw_dp {
+            TextKey::BtnHideRawDp
+        } else {
+            TextKey::BtnShowRawDp
+        }));
+        SetWindowTextW(h_btn_toggle_raw_dp as HWND, lbl.as_ptr());
+        if show_raw_dp {
+            MoveWindow(h_btn_toggle_raw_dp as HWND, s(796), s(496), s(80), s(28), 1);
+        } else {
+            MoveWindow(h_btn_toggle_raw_dp as HWND, s(26), s(496), s(134), s(28), 1);
+        }
+        InvalidateRect(h_btn_toggle_raw_dp as HWND, ptr::null(), 0);
+    }
+
     // Reposition shared Via: combo cleanly into the active view's Card 1;
     // Sync: belongs exclusively to Tela 2 right next to [Sync Specs].
     if h_via != 0 {
@@ -349,7 +379,12 @@ pub(super) unsafe fn apply_view_visibility(hwnd: HWND) {
         apply_profile_control_enables(&eff_prof, &br_c, &tp_c, &col_c, &scn_c, &tmr_c);
     }
     sync_main_window_height(hwnd);
-    InvalidateRect(hwnd, ptr::null(), 0);
+    RedrawWindow(
+        hwnd,
+        ptr::null(),
+        ptr::null_mut(),
+        RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW,
+    );
 }
 
 pub(super) unsafe fn open_home_view(hwnd: HWND) {
@@ -363,6 +398,7 @@ pub(super) unsafe fn open_home_view(hwnd: HWND) {
         st.save_active_bulb_state();
         st.view = MainView::Home;
         st.renaming_bulb_idx = None;
+        st.show_raw_dp = false;
         st.cfg.control_all_bulbs = false;
         Some(())
     });

@@ -15,7 +15,7 @@ SmartBulb-LAN targets **zero runtime dependencies, ~2.0 MB native Windows binari
 | **Zero telemetry & zero bundled keys** | No hardcoded third-party Tuya Client IDs, Schemas, or API keys; no analytics; strict official Tuya host allowlists. |
 | **Cross-OS core & CLI** | Windows-only FFI is strictly isolated under `#[cfg(windows)]`; `SmartBulbLAN-CLI` builds and passes unit tests on Windows, Linux, and macOS. |
 | **Zero-file, zero-exception AI consent** | Zero `.tok` files on disk, zero auth bypass in `--demo`, mandatory human responsibility terms, `WDA_EXCLUDEFROMCAPTURE`, physical TTY check, 5-attempt lockout, and `ERR_HUMAN_ONLY` isolation. |
-| **Zero GDI / USER handle leaks** | `--ui-audit` verifies `GR_GDIOBJECTS` and `GR_USEROBJECTS` deltas equal `0` across all 34 audited window states at both `100%` and `150%` DPI. |
+| **Zero GDI / USER handle leaks** | `--ui-audit` verifies `GR_GDIOBJECTS` and `GR_USEROBJECTS` deltas equal `0` across all 35 audited window states at both `100%` and `150%` DPI. |
 
 ---
 
@@ -173,4 +173,4 @@ Even an explicitly authorized AI is always bounded by six runtime guardrails (ap
 ## 6. Automated Verification & Virtual Lab
 
 - **Virtual Tuya v3.5 Lab (`--demo` / `src/sim_bulb.rs`):** Spawns local TCP + AES-128-GCM virtual bulbs on `127.0.0.1` supporting full session handshake, DP mutations, external push notifications, and fault injection (latency, offline, dropped ACKs) with zero writes to the user's real `smartbulb_config.json`.
-- **Automated GUI Self-Audit (`--ui-audit` v3 / `src/gui/audit.rs` + `pixel_oracle.rs`):** Runs headlessly in CI at both `100%` and `150%` DPI across **34 window states** (Dark, Light, EN, and PT-BR), verifying zero overlapping controls, zero clipped controls, zero GDI `DT_CALCRECT` text overflows, WCAG AA contrast, interactive control behavior (including 2FA consent gating and masking), and `GR_GDIOBJECTS` / `GR_USEROBJECTS` handle deltas `== 0`.
+- **Automated GUI Self-Audit (`--ui-audit` v3 / `src/gui/audit.rs` + `pixel_oracle.rs`):** Runs headlessly in CI at both `100%` and `150%` DPI across **35 window states** (Dark, Light, EN, and PT-BR), verifying zero overlapping controls, zero clipped controls, zero GDI `DT_CALCRECT` text overflows, WCAG AA contrast, interactive control behavior (including 2FA consent gating and masking), and `GR_GDIOBJECTS` / `GR_USEROBJECTS` handle deltas `== 0`.

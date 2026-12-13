@@ -200,6 +200,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_BTN_TIMER_60 => (chip_card.0, "60m", chip_card.1, col_card(), chip_card.2),
         ID_BTN_TIMER_0 => (danger_sec, t(TextKey::BtnClearTimer), None, col_card(), None),
         ID_BTN_SEND_RAW => (rgb(79, 70, 229), t(TextKey::BtnSendDp), None, col_card(), None),
+        ID_BTN_TOGGLE_RAW_DP => (chip_card.0, t(TextKey::BtnShowRawDp), chip_card.1, col_card(), chip_card.2),
         ID_BTN_TOGGLE_LOG => (neutral.0, t(TextKey::BtnHideLog), neutral.1, col_bg(), neutral.2),
         ID_BTN_SAVE_LOG => (neutral.0, t(TextKey::BtnSaveLog), neutral.1, col_bg(), neutral.2),
         ID_BTN_LIVE_SYNC => (rgb(21, 128, 61), t(TextKey::BtnLiveSyncOn), None, col_bg(), None),
@@ -310,6 +311,15 @@ pub(super) fn dynamic_button_label(id: u16) -> Option<String> {
                     .unwrap_or(true)
             });
             Some(t(if show_log { TextKey::BtnHideLog } else { TextKey::BtnShowLog }).to_string())
+        }
+        ID_BTN_TOGGLE_RAW_DP => {
+            let show_raw = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.show_raw_dp))
+                    .unwrap_or(false)
+            });
+            Some(t(if show_raw { TextKey::BtnHideRawDp } else { TextKey::BtnShowRawDp }).to_string())
         }
         ID_BTN_LIVE_SYNC => {
             let live_on = UI.with(|c| {
@@ -495,6 +505,15 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
                 custom_border = Some(col_btn_nav_border());
                 dynamic_text = Some(t(TextKey::BtnShowLog).to_string());
             }
+        }
+        ID_BTN_TOGGLE_RAW_DP => {
+            let show_raw = UI.with(|c| {
+                c.try_borrow()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|s| s.show_raw_dp))
+                    .unwrap_or(false)
+            });
+            dynamic_text = Some(t(if show_raw { TextKey::BtnHideRawDp } else { TextKey::BtnShowRawDp }).to_string());
         }
         ID_BTN_LIVE_SYNC => {
             let live_on = UI.with(|c| {
@@ -891,32 +910,72 @@ pub(super) unsafe fn draw_owner_button(dis: &DRAWITEMSTRUCT) {
         col_btn_default_border()
     };
 
+    let bw = (dis.rcItem.right - dis.rcItem.left).max(1);
+    let bh = (dis.rcItem.bottom - dis.rcItem.top).max(1);
+    let mem_dc = CreateCompatibleDC(dis.hDC);
+    let mem_bmp = if !mem_dc.is_null() {
+        CreateCompatibleBitmap(dis.hDC, bw, bh)
+    } else {
+        ptr::null_mut()
+    };
+    let use_buf = !mem_dc.is_null() && !mem_bmp.is_null();
+    let old_bmp = if use_buf {
+        SelectObject(mem_dc, mem_bmp)
+    } else {
+        ptr::null_mut()
+    };
+    let target_dc = if use_buf { mem_dc } else { dis.hDC };
+    let draw_rc = if use_buf {
+        RECT { left: 0, top: 0, right: bw, bottom: bh }
+    } else {
+        dis.rcItem
+    };
+
     let dc_brush = GetStockObject(DC_BRUSH) as HBRUSH;
-    SetDCBrushColor(dis.hDC, outer_bg);
-    FillRect(dis.hDC, &dis.rcItem, dc_brush);
+    SetDCBrushColor(target_dc, outer_bg);
+    FillRect(target_dc, &draw_rc, dc_brush);
 
     let rad = sc(8, G_SCALE_PCT.load(Ordering::Relaxed));
-    draw_round_box(dis.hDC, dis.rcItem, fill, border, rad);
+    draw_round_box(target_dc, draw_rc, fill, border, rad);
     if focused && !disabled {
         let inner = RECT {
-            left: dis.rcItem.left + 1,
-            top: dis.rcItem.top + 1,
-            right: dis.rcItem.right - 1,
-            bottom: dis.rcItem.bottom - 1,
+            left: draw_rc.left + 1,
+            top: draw_rc.top + 1,
+            right: draw_rc.right - 1,
+            bottom: draw_rc.bottom - 1,
         };
-        draw_round_box(dis.hDC, inner, fill, col_btn_focus_inner_border(), rad.saturating_sub(1).max(2));
+        draw_round_box(target_dc, inner, fill, col_btn_focus_inner_border(), rad.saturating_sub(1).max(2));
     }
     if !text.is_empty() {
         let font = G_FONT_BOLD.load(Ordering::Relaxed) as HFONT;
         if G_AUDIT_COLLECT.load(Ordering::Relaxed) {
             let prev_bg = G_AUDIT_DRAW_BG.swap(fill, Ordering::Relaxed);
             G_AUDIT_DRAW_CTRL_ID.store(id as u32, Ordering::Relaxed);
-            draw_text(dis.hDC, text, dis.rcItem, fg, font, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_text(target_dc, text, draw_rc, fg, font, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             G_AUDIT_DRAW_CTRL_ID.store(0, Ordering::Relaxed);
             G_AUDIT_DRAW_BG.store(prev_bg, Ordering::Relaxed);
         } else {
-            draw_text(dis.hDC, text, dis.rcItem, fg, font, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            draw_text(target_dc, text, draw_rc, fg, font, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
+    }
+
+    if use_buf {
+        BitBlt(
+            dis.hDC,
+            dis.rcItem.left,
+            dis.rcItem.top,
+            bw,
+            bh,
+            mem_dc,
+            0,
+            0,
+            SRCCOPY,
+        );
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(mem_bmp);
+        DeleteDC(mem_dc);
+    } else if !mem_dc.is_null() {
+        DeleteDC(mem_dc);
     }
 }
 
@@ -1460,6 +1519,7 @@ struct PaintSnap {
     ble_probe_busy: bool,
     ble_radio_err: Option<String>,
     show_log: bool,
+    show_raw_dp: bool,
     last_log: String,
     profile: DeviceProfile,
     font_title: usize,
@@ -1580,6 +1640,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
             ble_probe_busy: st.ble_probe_busy,
             ble_radio_err: st.ble_radio_err.clone(),
             show_log: st.cfg.show_log,
+            show_raw_dp: st.show_raw_dp,
             last_log: st.logs.last().cloned().unwrap_or_default(),
             profile: st.effective_detail_profile(),
             font_title: st.font_title,
@@ -2298,9 +2359,8 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 // CARD 3: RGB COLOR, SCENES, TIMER & RAW DP (364..544)
                 draw_round_box(mem_dc, RECT { left: s(16), top: s(364), right: cw - s(16), bottom: s(544) }, col_card(), col_border(), rad);
                 let has_card3_pill = !is_group && matches!(d.bulb.work_mode.as_str(), "colour" | "scene");
-                draw_text(
-                    mem_dc,
-                    &format!(
+                let card3_title = if d.show_raw_dp {
+                    format!(
                         "{} (DP {}), {} (DP {}), {} (DP {}) & {}",
                         t(TextKey::Card3RgbPrefix),
                         d.profile.dp_colour,
@@ -2309,7 +2369,21 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                         t(TextKey::Card3TimerWord),
                         d.profile.dp_countdown,
                         t(TextKey::Card3RawDpSuffix),
-                    ),
+                    )
+                } else {
+                    format!(
+                        "{} (DP {}), {} (DP {}) & {} (DP {})",
+                        t(TextKey::Card3RgbPrefix),
+                        d.profile.dp_colour,
+                        t(TextKey::Card3ScenesWord),
+                        d.profile.dp_scene,
+                        t(TextKey::Card3TimerWord),
+                        d.profile.dp_countdown,
+                    )
+                };
+                draw_text(
+                    mem_dc,
+                    &card3_title,
                     RECT { left: s(28), top: s(370), right: if has_card3_pill { cw - s(164) } else { cw - s(28) }, bottom: s(390) },
                     col_amber(),
                     f_bold,
@@ -2368,9 +2442,13 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
                 draw_text(mem_dc, t(TextKey::HdrDetailSceneLbl), RECT { left: s(26), top: s(448), right: s(66), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
                 draw_text(mem_dc, t(TextKey::HdrDetailTimerLbl), RECT { left: s(422), top: s(448), right: s(504), bottom: s(474) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-                draw_text(mem_dc, t(TextKey::HdrDetailRawIdLbl), RECT { left: s(26), top: s(498), right: s(106), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                draw_text(mem_dc, t(TextKey::HdrDetailRawValLbl), RECT { left: s(166), top: s(498), right: s(314), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-                draw_text(mem_dc, t(TextKey::HdrDetailTipEnter), RECT { left: s(668), top: s(498), right: cw - s(22), bottom: s(522) }, col_muted(), f_ui, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+                if d.show_raw_dp {
+                    draw_text(mem_dc, t(TextKey::HdrDetailRawIdLbl), RECT { left: s(26), top: s(498), right: s(106), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    draw_text(mem_dc, t(TextKey::HdrDetailRawValLbl), RECT { left: s(166), top: s(498), right: s(314), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+                    draw_text(mem_dc, t(TextKey::HdrDetailTipEnter), RECT { left: s(668), top: s(498), right: s(790), bottom: s(522) }, col_amber(), f_ui, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                } else {
+                    draw_text(mem_dc, t(TextKey::RawDpCollapsedHint), RECT { left: s(170), top: s(498), right: cw - s(24), bottom: s(522) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                }
             }
         }
 
