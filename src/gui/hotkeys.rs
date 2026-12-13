@@ -8,6 +8,7 @@ use super::*;
 use std::path::PathBuf;
 
 pub(super) const WM_HOTKEY: UINT = 0x0312;
+pub(super) const ID_TIMER_HOTKEY_RAMP: usize = 2;
 const MOD_ALT: UINT = 0x0001;
 const MOD_CONTROL: UINT = 0x0002;
 const MOD_NOREPEAT: UINT = 0x4000;
@@ -15,6 +16,13 @@ const MOD_NOREPEAT: UINT = 0x4000;
 const HOTKEY_ID_TOGGLE_POWER: i32 = 0x5342;
 const HOTKEY_ID_BRIGHT_UP: i32 = 0x5343;
 const HOTKEY_ID_BRIGHT_DOWN: i32 = 0x5344;
+
+const RAMP_INITIAL_DELAY_MS: UINT = 350;
+const RAMP_INTERVAL_LOCAL_MS: UINT = 260;
+const RAMP_INTERVAL_CLOUD_MS: UINT = 600;
+const TAP_STEP_PCT: u32 = 15;
+const RAMP_STEP_LOCAL_PCT: u32 = 10;
+const RAMP_STEP_CLOUD_PCT: u32 = 15;
 
 const VK_F1: usize = 0x70;
 const VK_F5: usize = 0x74;
@@ -31,9 +39,47 @@ extern "system" {
     fn RegisterHotKey(hWnd: HWND, id: i32, fsModifiers: UINT, vk: UINT) -> BOOL;
     fn UnregisterHotKey(hWnd: HWND, id: i32) -> BOOL;
     fn GetKeyState(nVirtKey: i32) -> i16;
+    fn GetAsyncKeyState(vKey: i32) -> i16;
 }
 
 static G_HOTKEYS_REGISTERED: AtomicBool = AtomicBool::new(false);
+static G_RAMP_DIR: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(0);
+static G_RAMP_PHASE_INITIAL: AtomicBool = AtomicBool::new(false);
+
+/// Computes the next brightness percentage (`1..=100`) for a hotkey step, returning `None`
+/// once the floor (`1%`) or ceiling (`100%`) is already reached (prevents redundant hardware writes).
+pub(super) fn compute_hotkey_brightness_step(cur_br: u32, dir: i8, step: u32) -> Option<u32> {
+    let clamped = cur_br.clamp(1, 100);
+    let next = if dir > 0 {
+        clamped.saturating_add(step).min(100)
+    } else if dir < 0 {
+        clamped.saturating_sub(step).max(1)
+    } else {
+        return None;
+    };
+    if next == clamped { None } else { Some(next) }
+}
+
+/// Picks transport-aware hold-to-ramp cadence (`(interval_ms, step_pct)`):
+/// smooth fast steps on local LAN/BLE (`260ms`, `±10%`), conservative pacing on Cloud (`600ms`, `±15%`)
+/// to protect Tuya Cloud quotas & WAF/429 limits.
+pub(super) fn hotkey_ramp_cadence_for_transport(transport: &str, has_lan_ip: bool) -> (UINT, u32) {
+    let local = matches!(transport, "lan" | "ble") || (transport == "auto" && has_lan_ip);
+    if local {
+        (RAMP_INTERVAL_LOCAL_MS, RAMP_STEP_LOCAL_PCT)
+    } else {
+        (RAMP_INTERVAL_CLOUD_MS, RAMP_STEP_CLOUD_PCT)
+    }
+}
+
+/// Immediately stops any active hold-to-ramp brightness timer (zero idle CPU, zero post-release overshoot).
+pub(super) unsafe fn stop_hotkey_ramp(main_hwnd: HWND) {
+    let was = G_RAMP_DIR.swap(0, Ordering::AcqRel);
+    G_RAMP_PHASE_INITIAL.store(false, Ordering::Release);
+    if was != 0 && !main_hwnd.is_null() && IsWindow(main_hwnd) != 0 {
+        let _ = KillTimer(main_hwnd, ID_TIMER_HOTKEY_RAMP);
+    }
+}
 
 /// Registers or unregisters the opt-in global hotkeys (`Ctrl+Alt+L`, `Ctrl+Alt+Up`, `Ctrl+Alt+Down`).
 /// Skipped in `--ui-audit` and `--demo` sandboxes so tests never collide with system hotkeys.
@@ -61,6 +107,7 @@ pub(super) unsafe fn sync_global_hotkeys(main_hwnd: HWND, enable: bool) -> bool 
 }
 
 pub(super) unsafe fn unregister_global_hotkeys(main_hwnd: HWND) {
+    stop_hotkey_ramp(main_hwnd);
     if !G_HOTKEYS_REGISTERED.swap(false, Ordering::AcqRel) || main_hwnd.is_null() {
         return;
     }
@@ -70,38 +117,102 @@ pub(super) unsafe fn unregister_global_hotkeys(main_hwnd: HWND) {
 }
 
 /// Handles `WM_HOTKEY` dispatched to the main window (works even when hidden in Tray or inside games).
+/// - `Ctrl+Alt+L`: always single-shot (`MOD_NOREPEAT`) to prevent accidental power strobing.
+/// - `Ctrl+Alt+Up/Down`: instant `±15%` tap + smooth transport-aware hold-to-ramp after `350ms`.
 pub(super) unsafe fn handle_wm_hotkey(main_hwnd: HWND, hotkey_id: i32) {
     let snap = UI.with(|c| {
         let g = c.borrow();
         let s = g.as_ref()?;
-        if s.busy {
-            return None;
-        }
         let eff_power = s.row_visual_status_at(s.cfg.active_bulb_index).effective_power;
         let cur_br = s.bulb.brightness_pct.clamp(1, 100);
         let tgt = s.effective_tray_target();
-        Some((eff_power, cur_br, tgt))
+        Some((s.busy, eff_power, cur_br, tgt))
     });
-    let Some((eff_power, cur_br, tgt)) = snap else {
+    let Some((busy, eff_power, cur_br, tgt)) = snap else {
         return;
     };
     match hotkey_id {
         HOTKEY_ID_TOGGLE_POWER => {
+            stop_hotkey_ramp(main_hwnd);
+            if busy {
+                return;
+            }
             let next_on = !eff_power;
             let lbl = if next_on { "Hotkey: Turn ON" } else { "Hotkey: Turn OFF" };
             dispatch_bulb_command(lbl, BulbCommand::Power(next_on), tgt);
         }
-        HOTKEY_ID_BRIGHT_UP => {
-            let next = cur_br.saturating_add(15).clamp(1, 100);
-            apply_brightness_smart_for(next, tgt);
+        HOTKEY_ID_BRIGHT_UP | HOTKEY_ID_BRIGHT_DOWN => {
+            let dir: i8 = if hotkey_id == HOTKEY_ID_BRIGHT_UP { 1 } else { -1 };
+            let mut at_limit = false;
+            if !busy {
+                if let Some(next) = compute_hotkey_brightness_step(cur_br, dir, TAP_STEP_PCT) {
+                    apply_brightness_smart_for(next, tgt);
+                    at_limit = (dir > 0 && next >= 100) || (dir < 0 && next <= 1);
+                } else {
+                    at_limit = true;
+                }
+            }
+            if at_limit {
+                stop_hotkey_ramp(main_hwnd);
+            } else if !main_hwnd.is_null() && IsWindow(main_hwnd) != 0 {
+                G_RAMP_DIR.store(dir, Ordering::Release);
+                G_RAMP_PHASE_INITIAL.store(true, Ordering::Release);
+                SetTimer(main_hwnd, ID_TIMER_HOTKEY_RAMP, RAMP_INITIAL_DELAY_MS, ptr::null());
+            }
         }
-        HOTKEY_ID_BRIGHT_DOWN => {
-            let next = cur_br.saturating_sub(15).clamp(1, 100);
-            apply_brightness_smart_for(next, tgt);
+        _ => {}
+    }
+}
+
+/// Advances smooth brightness ramping while `Ctrl+Alt+Up` or `Ctrl+Alt+Down` remains physically held.
+/// Automatically stops the instant any key is released or `1%`/`100%` is reached; skips ticks while busy.
+pub(super) unsafe fn handle_hotkey_ramp_tick(main_hwnd: HWND) {
+    let dir = G_RAMP_DIR.load(Ordering::Acquire);
+    if dir == 0 {
+        stop_hotkey_ramp(main_hwnd);
+        return;
+    }
+    let ctrl_held = (GetAsyncKeyState(VK_CONTROL_I32) as u16 & 0x8000) != 0;
+    let alt_held = (GetAsyncKeyState(VK_ALT_I32) as u16 & 0x8000) != 0;
+    let arrow_vk = if dir > 0 { VK_UP as i32 } else { VK_DOWN as i32 };
+    let arrow_held = (GetAsyncKeyState(arrow_vk) as u16 & 0x8000) != 0;
+    if !(ctrl_held && alt_held && arrow_held) {
+        stop_hotkey_ramp(main_hwnd);
+        return;
+    }
+
+    let snap = UI.with(|c| {
+        let g = c.borrow();
+        let s = g.as_ref()?;
+        let cur_br = s.bulb.brightness_pct.clamp(1, 100);
+        let tgt = s.effective_tray_target();
+        let has_lan_ip = !s.cfg.ip.trim().is_empty()
+            || s.cfg.bulbs.iter().any(|b| !b.ip.trim().is_empty());
+        let (interval_ms, step_pct) =
+            hotkey_ramp_cadence_for_transport(&s.cfg.transport, has_lan_ip);
+        Some((s.busy, cur_br, tgt, interval_ms, step_pct))
+    });
+    let Some((busy, cur_br, tgt, interval_ms, step_pct)) = snap else {
+        stop_hotkey_ramp(main_hwnd);
+        return;
+    };
+
+    if G_RAMP_PHASE_INITIAL.swap(false, Ordering::AcqRel)
+        && !main_hwnd.is_null()
+        && IsWindow(main_hwnd) != 0
+    {
+        SetTimer(main_hwnd, ID_TIMER_HOTKEY_RAMP, interval_ms, ptr::null());
+    }
+    if busy {
+        return;
+    }
+    if let Some(next) = compute_hotkey_brightness_step(cur_br, dir, step_pct) {
+        apply_brightness_smart_for(next, tgt);
+        if (dir > 0 && next >= 100) || (dir < 0 && next <= 1) {
+            stop_hotkey_ramp(main_hwnd);
         }
-        _ => {
-            let _ = main_hwnd;
-        }
+    } else {
+        stop_hotkey_ramp(main_hwnd);
     }
 }
 
@@ -488,5 +599,21 @@ mod tests {
 
         // Loopback demo address remains readable for demo bug reports
         assert!(redact_diagnostics_text("Demo bulb 127.0.0.1:54321").contains("127.0.0.1"));
+    }
+
+    #[test]
+    fn test_hotkey_hold_to_ramp_steps_clamping_and_transport_cadence() {
+        assert_eq!(compute_hotkey_brightness_step(20, 1, 15), Some(35));
+        assert_eq!(compute_hotkey_brightness_step(95, 1, 10), Some(100));
+        assert_eq!(compute_hotkey_brightness_step(100, 1, 10), None);
+        assert_eq!(compute_hotkey_brightness_step(8, -1, 10), Some(1));
+        assert_eq!(compute_hotkey_brightness_step(1, -1, 10), None);
+        assert_eq!(compute_hotkey_brightness_step(50, 0, 10), None);
+
+        assert_eq!(hotkey_ramp_cadence_for_transport("lan", false), (RAMP_INTERVAL_LOCAL_MS, RAMP_STEP_LOCAL_PCT));
+        assert_eq!(hotkey_ramp_cadence_for_transport("auto", true), (RAMP_INTERVAL_LOCAL_MS, RAMP_STEP_LOCAL_PCT));
+        assert_eq!(hotkey_ramp_cadence_for_transport("qr", true), (RAMP_INTERVAL_CLOUD_MS, RAMP_STEP_CLOUD_PCT));
+        assert_eq!(hotkey_ramp_cadence_for_transport("dev", true), (RAMP_INTERVAL_CLOUD_MS, RAMP_STEP_CLOUD_PCT));
+        assert_eq!(hotkey_ramp_cadence_for_transport("auto", false), (RAMP_INTERVAL_CLOUD_MS, RAMP_STEP_CLOUD_PCT));
     }
 }

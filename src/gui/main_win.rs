@@ -958,6 +958,8 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
         WM_TIMER => {
             if wparam == ID_TIMER_QR_KEEPALIVE {
                 trigger_qr_keepalive_if_needed();
+            } else if wparam == ID_TIMER_HOTKEY_RAMP {
+                handle_hotkey_ramp_tick(hwnd);
             }
             0
         }
@@ -1949,6 +1951,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             crate::energy::energy_flush_to_disk();
             tray_remove(hwnd);
             KillTimer(hwnd, ID_TIMER_QR_KEEPALIVE);
+            stop_hotkey_ramp(hwnd);
             tuya_lan::close_pooled_lan();
             tuya_cloud::clear_token_cache();
             G_QR_GEN.fetch_add(1, Ordering::AcqRel);

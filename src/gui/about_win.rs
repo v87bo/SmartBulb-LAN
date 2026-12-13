@@ -92,7 +92,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             if !h_tip.is_null() {
                 add_tooltip(h_tip, hwnd, h_lang, "Switch UI language instantly (Auto detects Windows language; EN or PT-BR). Auto-saved.");
                 add_tooltip(h_tip, hwnd, h_diag, "Copy Markdown diagnostics for bug reports (automatically scrubs all IPs, MACs, Device IDs, Local Keys & tokens).");
-                add_tooltip(h_tip, hwnd, h_hk, "Opt-in global Windows hotkeys (default OFF): Ctrl+Alt+L toggles power; Ctrl+Alt+Up/Down adjusts brightness even inside games.");
+                add_tooltip(h_tip, hwnd, h_hk, "Opt-in global Windows hotkeys (default OFF): Ctrl+Alt+L toggles power; tap or hold Ctrl+Alt+Up/Down to smoothly ramp brightness even inside games.");
                 add_tooltip(h_tip, hwnd, h_st, "Opt-in Start with Windows via standard Startup\\SmartBulb-LAN.lnk (--tray). Zero Windows Registry writes!");
                 add_tooltip(h_tip, hwnd, h_ai, "Authorize local AI / MCP access via capture-shielded 2FA code (zero disk files, 5-attempt lockout, instant Revoke).");
                 add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
