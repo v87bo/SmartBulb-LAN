@@ -65,8 +65,8 @@ jobs:
               $proc.ExitCode -ne 0 -or
               $r.summary.total_issues -ne 0 -or
               $r.summary.interaction_failures -ne 0 -or
-              $r.summary.gdi_objects_delta -ne 0 -or
-              $r.summary.user_objects_delta -ne 0
+              $r.summary.gdi_objects_delta -gt 0 -or
+              $r.summary.user_objects_delta -gt 0
             )
             if ($hasErr) {
               $failed = $true

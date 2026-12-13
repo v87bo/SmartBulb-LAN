@@ -293,9 +293,9 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                 if cfg.has_qr_session() {
                     qs.is_ok = true;
                     qs.status = if i18n::active_lang() == Lang::PtBr {
-                        "Sessão QR salva ativa! Clique em [Buscar Lâmpadas (Sessão)] ou gere um novo QR.".to_string()
+                        "Sessão QR salva ativa (uso por sua conta e risco — MIT). Clique em [Buscar Lâmpadas] ou gere um novo QR.".to_string()
                     } else {
-                        "Saved BYOC QR session active! Click [Fetch Devices (Session)] or generate a new QR.".to_string()
+                        "Saved BYOC QR session active (use at your own risk — MIT). Click [Fetch Devices] or generate a new QR.".to_string()
                     };
                 } else {
                     qs.is_ok = false;
@@ -335,7 +335,7 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
             );
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
             draw_text(hdc, t(TextKey::QrCardTitle), RECT { left: s(18), top: s(11), right: cr.right - s(18), bottom: s(31) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-            draw_text(hdc, t(TextKey::QrCardHint), RECT { left: s(18), top: s(32), right: cr.right - s(18), bottom: s(52) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_text(hdc, t(TextKey::QrCardHint), RECT { left: s(18), top: s(32), right: cr.right - s(18), bottom: s(52) }, col_amber(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
             draw_text(hdc, t(TextKey::QrLblClientId), RECT { left: s(18), top: s(56), right: s(114), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             draw_text(hdc, t(TextKey::QrLblSchema), RECT { left: s(310), top: s(56), right: s(366), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);

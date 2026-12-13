@@ -501,6 +501,9 @@ fn detect_local_lan_subnets_multi(hint_ips: &[String]) -> Vec<([u8; 3], Option<u
 /// Fast parallel TCP port 6668 subnet sweep (/24) — works even with Windows Firewall (Public profile)
 /// blocking UDP broadcasts or an active VPN!
 pub fn scan_tcp_6668_subnets_with_hints(hint_ips: &[String]) -> Vec<String> {
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        return Vec::new();
+    }
     let subnets = detect_local_lan_subnets_multi(hint_ips);
     if subnets.is_empty() {
         return Vec::new();
@@ -630,6 +633,9 @@ pub fn discover_lan_devices_multi(
     hint_ips: &[String],
     known_bulbs: &[(String, String)],
 ) -> Vec<DiscoveredLanDevice> {
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        return Vec::new();
+    }
     let hints_owned: Vec<String> = hint_ips
         .iter()
         .map(|s| s.trim().to_string())
@@ -785,6 +791,9 @@ pub fn discover_lan_for_cloud_bulbs(
     duration_secs: u64,
     targets: &[CloudLanTarget],
 ) -> Vec<DiscoveredLanDevice> {
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        return Vec::new();
+    }
     let mut resolved: HashMap<String, DiscoveredLanDevice> = HashMap::new();
     let mut hint_ips: Vec<String> = Vec::new();
     for t in targets {
@@ -1275,6 +1284,9 @@ impl TuyaLanClient {
         let sock_addr: SocketAddr = addr_str
             .parse()
             .map_err(|_| format!("Invalid IP address: '{ip}'"))?;
+        if !crate::sim_bulb::demo_sandbox_allows_ip(sock_addr.ip()) {
+            return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+        }
         let mut stream = TcpStream::connect_timeout(&sock_addr, connect_timeout)
             .map_err(|e| format!("TCP connect {addr_str} failed: {e}"))?;
         let _ = stream.set_nodelay(true); // Eliminate ~200ms Nagle + Delayed ACK stall between handshake & command!

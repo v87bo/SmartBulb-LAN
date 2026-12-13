@@ -193,6 +193,9 @@ impl WinTlsStream {
         connect_timeout: Duration,
         io_timeout: Duration,
     ) -> Result<Self, String> {
+        if crate::sim_bulb::is_demo_network_sandbox() {
+            return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+        }
         let host = host.trim();
         if host.is_empty() {
             return Err("TLS host is empty.".to_string());

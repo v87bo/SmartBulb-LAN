@@ -422,6 +422,35 @@ pub struct SimLab {
 }
 
 static GLOBAL_SIM_LAB: OnceLock<Mutex<Option<SimLab>>> = OnceLock::new();
+static G_DEMO_NET_SANDBOX: AtomicBool = AtomicBool::new(false);
+
+/// Error returned whenever code running inside `--demo` tries to reach real LAN/Internet/BLE hardware.
+pub const DEMO_NET_BLOCKED_MSG: &str = "Blocked by --demo sandbox: only local virtual bulbs (127.0.0.1) are allowed. Run without --demo for real LAN, Cloud, or BLE.";
+
+/// Enables or disables the process-wide `--demo` network/radio sandbox.
+/// When active, only loopback (`127.0.0.1` / `::1`) sockets are permitted; all real LAN,
+/// Internet/HTTPS/WSS/SSE/TLS, Bluetooth LE, and SoftAP operations are strictly denied.
+pub fn set_demo_network_sandbox(enabled: bool) {
+    G_DEMO_NET_SANDBOX.store(enabled, Ordering::Release);
+}
+
+/// Returns `true` when running inside the strict `--demo` virtual sandbox.
+#[inline]
+pub fn is_demo_network_sandbox() -> bool {
+    G_DEMO_NET_SANDBOX.load(Ordering::Acquire)
+}
+
+/// Pure predicate checking whether `ip` is permitted under a given sandbox state.
+#[inline]
+pub fn demo_sandbox_allows_ip_when(sandbox_enabled: bool, ip: std::net::IpAddr) -> bool {
+    !sandbox_enabled || ip.is_loopback()
+}
+
+/// Returns `true` if `ip` is permitted under the active `--demo` sandbox state.
+#[inline]
+pub fn demo_sandbox_allows_ip(ip: std::net::IpAddr) -> bool {
+    demo_sandbox_allows_ip_when(is_demo_network_sandbox(), ip)
+}
 
 fn global_sim_lab() -> &'static Mutex<Option<SimLab>> {
     GLOBAL_SIM_LAB.get_or_init(|| Mutex::new(None))
@@ -547,6 +576,7 @@ pub fn demo_lab_inject_push(index: usize, delta: Map<String, Value>) -> Result<S
 
 /// Stops all global demo virtual bulbs cleanly on GUI exit.
 pub fn stop_global_demo_lab() {
+    set_demo_network_sandbox(false);
     if let Ok(mut g) = global_sim_lab().lock() {
         *g = None;
     }
@@ -625,5 +655,25 @@ mod tests {
             TuyaVersion::V35,
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_demo_network_sandbox_ip_policy() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let lo4 = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let lo6 = IpAddr::V6(Ipv6Addr::LOCALHOST);
+        let lan = IpAddr::V4(Ipv4Addr::new(192, 168, 1, 50));
+        let wan = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
+
+        // Sandbox OFF: allows loopback, LAN, and WAN
+        assert!(demo_sandbox_allows_ip_when(false, lo4));
+        assert!(demo_sandbox_allows_ip_when(false, lan));
+        assert!(demo_sandbox_allows_ip_when(false, wan));
+
+        // Sandbox ON (--demo): allows ONLY loopback (127.0.0.1 / ::1); blocks LAN & Internet
+        assert!(demo_sandbox_allows_ip_when(true, lo4));
+        assert!(demo_sandbox_allows_ip_when(true, lo6));
+        assert!(!demo_sandbox_allows_ip_when(true, lan));
+        assert!(!demo_sandbox_allows_ip_when(true, wan));
     }
 }

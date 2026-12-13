@@ -1611,6 +1611,7 @@ pub fn run_gui() -> i32 {
     let ai_ttl = ai_consent::parse_ai_ttl_arg(cli_args);
     if demo_mode {
         G_DEMO_MODE.store(true, Ordering::Release);
+        crate::sim_bulb::set_demo_network_sandbox(true);
         crate::energy::set_energy_audit_mode(true);
         let _ = crate::sim_bulb::start_global_demo_lab();
     }

@@ -507,6 +507,9 @@ fn parse_device_info_details(data: &[u8]) -> Vec<String> {
 
 #[cfg(windows)]
 pub fn scan_ble_devices(duration_secs: u64) -> Result<Vec<BleDeviceInfo>, String> {
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+    }
     let seen: Arc<Mutex<HashMap<u64, BleDeviceInfo>>> = Arc::new(Mutex::new(HashMap::new()));
     let seen_cb = seen.clone();
 
@@ -782,6 +785,9 @@ struct TuyaBleGatt {
 #[cfg(windows)]
 impl TuyaBleGatt {
     fn connect(mac: &str) -> Result<Self, String> {
+        if crate::sim_bulb::is_demo_network_sandbox() {
+            return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+        }
         let addr = parse_mac(mac)?;
         let mut last_err = String::new();
         let mut dev_and_svcs = None;

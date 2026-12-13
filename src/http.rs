@@ -347,6 +347,9 @@ pub(crate) fn https_request_detailed(
     headers: &[(&str, &str)],
     body: &str,
 ) -> Result<HttpResponse, String> {
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+    }
     let host = host.trim();
     if host.is_empty() || has_header_ctl(host) || has_header_ctl(method) || has_header_ctl(path_and_query) {
         return Err("Invalid HTTPS host, method, or path (control characters rejected).".to_string());
@@ -511,6 +514,11 @@ impl WinHttpWebSocket {
         headers: &[(&str, &str)],
         recv_timeout_ms: i32,
     ) -> Result<Self, WsConnectError> {
+        if crate::sim_bulb::is_demo_network_sandbox() {
+            return Err(WsConnectError::Network(
+                crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string(),
+            ));
+        }
         let host = host.trim();
         if host.is_empty() || has_header_ctl(host) || has_header_ctl(path_and_query) {
             return Err(WsConnectError::Network("Invalid WebSocket host or path.".to_string()));
@@ -771,6 +779,11 @@ impl WinHttpSseStream {
         last_event_id: Option<&str>,
         read_timeout_ms: i32,
     ) -> Result<Self, WsConnectError> {
+        if crate::sim_bulb::is_demo_network_sandbox() {
+            return Err(WsConnectError::Network(
+                crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string(),
+            ));
+        }
         let host = host.trim();
         if host.is_empty() || has_header_ctl(host) || has_header_ctl(path_and_query) {
             return Err(WsConnectError::Network("Invalid SSE host or path.".to_string()));

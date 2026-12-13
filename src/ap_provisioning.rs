@@ -188,6 +188,9 @@ pub fn provision_wifi_ap_over_tcp(
     token: &str,
     logs: &mut Vec<String>,
 ) -> Result<bool, String> {
+    if !crate::sim_bulb::demo_sandbox_allows_ip(addr.ip()) {
+        return Err(crate::sim_bulb::DEMO_NET_BLOCKED_MSG.to_string());
+    }
     let json = Zeroizing::new(
         serde_json::json!({
             "ssid": ssid,
@@ -304,6 +307,10 @@ pub fn provision_wifi_ap_hotspot_detailed(
     token: &str,
 ) -> (bool, Vec<String>) {
     let mut logs = Vec::new();
+    if crate::sim_bulb::is_demo_network_sandbox() {
+        logs.push(format!("ERROR: {}", crate::sim_bulb::DEMO_NET_BLOCKED_MSG));
+        return (false, logs);
+    }
     if ssid.trim().is_empty() {
         logs.push("ERROR: Enter your 2.4 GHz Wi-Fi SSID first.".to_string());
         return (false, logs);
