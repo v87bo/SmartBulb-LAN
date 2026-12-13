@@ -8,7 +8,7 @@ body:
       value: |
         > **PRIVACY WARNING — DO NOT PASTE SECRETS!**
         > **NEVER** paste your `smartbulb_config.json`, `local_key`, Tuya `Access Secret`, QR tokens, Wi-Fi SSID/password, Device ID, MAC address, or WAN/LAN IPs here!
-        > Use **`Options & About -> Copy Redacted Diagnostics`** in the GUI (or run `SmartBulbLAN-CLI diag-report`) to generate a safe, automatically redacted summary.
+        > Use **`Save Log`** (log bar), **`Options & About -> Save Bug Report...`** (or **`Copy Redacted Diagnostics`**), or run `SmartBulbLAN-CLI diag-report --save` to generate a safe, automatically redacted RFC 3339/5424 report.
 
   - type: textarea
     id: description
@@ -51,8 +51,8 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: Redacted Diagnostics (Optional)
-      description: Paste output from `Copy Redacted Diagnostics` or `SmartBulbLAN-CLI diag-report`. Double-check that zero keys, tokens, IDs, MACs, or IPs are included.
+      label: Redacted Bug Report / Diagnostics (Optional)
+      description: Paste or attach the redacted output from `Save Bug Report...` / `Save Log`, `Copy Redacted Diagnostics`, or `SmartBulbLAN-CLI diag-report --save`. Double-check that zero keys, tokens, IDs, MACs, emails, or IPs are included.
       render: markdown
 
   - type: checkboxes
