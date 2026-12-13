@@ -1145,6 +1145,7 @@ impl TuyaBleGatt {
 
 /// Opt-in BLE wire debug log guard (`SMARTBULB_BLE_DEBUG=1`).
 /// Disabled by default so routine BLE operations never write hex frames to disk.
+#[cfg(windows)]
 pub(crate) fn ble_debug_logging_enabled() -> bool {
     std::env::var("SMARTBULB_BLE_DEBUG")
         .ok()

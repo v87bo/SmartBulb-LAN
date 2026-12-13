@@ -4,6 +4,8 @@
 //! On Linux/macOS, LAN v3.3/3.4/3.5, AP TLS-PSK, Envelope Vault, Energy Ledger, and Home Anchor
 //! work natively; optional `rustls` cloud support is reserved for future Unix releases.
 
+#![allow(dead_code)]
+
 pub fn last_https_rtt_ms() -> u64 {
     0
 }
