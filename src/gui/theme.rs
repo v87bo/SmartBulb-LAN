@@ -311,7 +311,7 @@ pub(super) unsafe fn apply_child_native_theme(ctrl: HWND) {
             let sub = to_wide("DarkMode_CFD");
             let _ = SetWindowTheme(ctrl, sub.as_ptr(), ptr::null());
         }
-    } else if class_name.eq_ignore_ascii_case("Edit") {
+    } else if class_name.eq_ignore_ascii_case("Edit") || class_name.eq_ignore_ascii_case("RICHEDIT50W") {
         let sub = to_wide(if light { "Explorer" } else { "DarkMode_Explorer" });
         let _ = SetWindowTheme(ctrl, sub.as_ptr(), ptr::null());
     } else if class_name.eq_ignore_ascii_case("msctls_trackbar32") {
@@ -388,6 +388,8 @@ pub(super) unsafe fn refresh_all_windows_theme() {
             let _ = RedrawWindow(hw, ptr::null(), ptr::null_mut(), flags);
         }
     }
+    refresh_help_window_content();
+    refresh_energy_info_view();
 }
 
 #[cfg(test)]

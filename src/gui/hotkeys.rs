@@ -303,171 +303,84 @@ pub(super) fn set_start_with_windows(enable: bool) -> Result<bool, String> {
 }
 
 // =========================================================================
-// 1-CLICK COPY REDACTED DIAGNOSTICS (R5 — ZERO SECRETS / IPS / MACS!)
+// UNIFIED REDACTED DIAGNOSTICS & SAVE BUG REPORT (L3 / L4 — ZERO PII/SECRETS!)
 // =========================================================================
 
-fn looks_like_ipv4(tok: &str) -> bool {
-    let base = tok.split(':').next().unwrap_or(tok);
-    if base == "127.0.0.1" {
-        return false; // Loopback demo address is non-sensitive
-    }
-    let parts: Vec<&str> = base.split('.').collect();
-    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.parse::<u8>().is_ok())
-}
+pub(super) use crate::diagnostics::redact_diagnostics_text;
 
-fn looks_like_mac(tok: &str) -> bool {
-    let bytes = tok.as_bytes();
-    if bytes.len() != 17 {
-        return false;
-    }
-    let sep = bytes[2];
-    if sep != b':' && sep != b'-' {
-        return false;
-    }
-    for (i, &b) in bytes.iter().enumerate() {
-        if i % 3 == 2 {
-            if b != sep {
-                return false;
-            }
-        } else if !b.is_ascii_hexdigit() {
-            return false;
-        }
-    }
-    true
-}
-
-fn looks_like_tuya_id_or_key(tok: &str) -> bool {
-    let len = tok.len();
-    if !(16..=64).contains(&len) || !tok.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
-        return false;
-    }
-    let has_digit = tok.bytes().any(|b| b.is_ascii_digit());
-    let has_alpha = tok.bytes().any(|b| b.is_ascii_alphabetic());
-    // Pure hex >= 16 chars OR mixed alnum >= 18 chars (Tuya Device IDs, UUIDs, Local Keys, tokens)
-    (tok.bytes().all(|b| b.is_ascii_hexdigit()) && len >= 16) || (has_digit && has_alpha && len >= 18)
-}
-
-/// Redacts IPv4 addresses, MAC addresses, Device IDs, Local Keys, WAN IPs, and secret key=value tokens.
-pub(super) fn redact_diagnostics_text(raw: &str) -> String {
-    let pre = crate::trace::redact_trace_detail(raw);
-    let mut out = String::with_capacity(pre.len());
-    let mut word = String::new();
-    let flush = |w: &mut String, dst: &mut String| {
-        if w.is_empty() {
-            return;
-        }
-        if looks_like_mac(w) {
-            dst.push_str("[REDACTED_MAC]");
-        } else if looks_like_ipv4(w) {
-            dst.push_str("[REDACTED_IP]");
-        } else if looks_like_tuya_id_or_key(w) {
-            dst.push_str("[REDACTED_ID]");
-        } else {
-            dst.push_str(w);
-        }
-        w.clear();
-    };
-    for ch in pre.chars() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '.' | ':' | '-' | '_') {
-            word.push(ch);
-        } else {
-            flush(&mut word, &mut out);
-            out.push(ch);
-        }
-    }
-    flush(&mut word, &mut out);
-    out
-}
-
-/// Builds a Markdown-ready, automatically redacted diagnostic report safe to paste into GitHub Issues.
+/// Builds a unified, standards-aligned, automatically redacted bug report (Environment +
+/// last 250 Activity Log lines + last 100 Flight Recorder spans) safe for GitHub Issues.
 pub(super) unsafe fn build_redacted_diagnostics_report() -> String {
     let proc_h = GetCurrentProcess();
     let gdi = GetGuiResources(proc_h, GR_GDIOBJECTS);
     let user = GetGuiResources(proc_h, GR_USEROBJECTS);
     let scale = G_SCALE_PCT.load(Ordering::Relaxed);
-    let lang = crate::i18n::active_lang().code();
+    let lang_active = crate::i18n::active_lang().code().to_string();
     let startup_on = is_start_with_windows_enabled();
+    let (trace_events, _) =
+        crate::trace::snapshot_events(0, crate::diagnostics::BUG_REPORT_TRACE_TAIL);
+    let governor = Some(ai_consent::governor_snapshot());
 
-    let (theme, transport, sync_via, proto, bulb_cnt, prof_summary, hotkeys_on, logs_tail) =
-        UI.with(|cell| {
-            let g = cell.borrow();
-            if let Some(st) = g.as_ref() {
-                let tail: Vec<String> = st
-                    .logs
-                    .iter()
-                    .rev()
-                    .take(12)
-                    .map(|l| redact_diagnostics_text(l))
-                    .collect::<Vec<_>>()
-                    .into_iter()
-                    .rev()
-                    .collect();
-                let prof = format!(
-                    "source={} mode={} white={} temp={} color={} scene={} timer={}",
-                    st.cfg.profile.schema_source,
-                    st.cfg.dp_profile,
-                    st.cfg.profile.has_white_bright,
-                    st.cfg.profile.has_white_temp,
-                    st.cfg.profile.has_colour,
-                    st.cfg.profile.has_scene,
-                    st.cfg.profile.has_countdown
-                );
-                (
-                    st.cfg.theme.clone(),
-                    st.cfg.transport.clone(),
-                    st.cfg.sync_transport.clone(),
-                    st.cfg.protocol_version.clone(),
-                    st.cfg.bulbs.len(),
-                    prof,
-                    st.cfg.global_hotkeys,
-                    tail,
-                )
-            } else {
-                (
-                    "dark".to_string(),
-                    "auto".to_string(),
-                    "auto".to_string(),
-                    "auto".to_string(),
-                    0,
-                    "default".to_string(),
-                    false,
-                    Vec::new(),
-                )
+    let input = UI.with(|cell| {
+        let g = cell.borrow();
+        if let Some(st) = g.as_ref() {
+            let prof = format!(
+                "source={} mode={} white={} temp={} color={} scene={} timer={}",
+                st.cfg.profile.schema_source,
+                st.cfg.dp_profile,
+                st.cfg.profile.has_white_bright,
+                st.cfg.profile.has_white_temp,
+                st.cfg.profile.has_colour,
+                st.cfg.profile.has_scene,
+                st.cfg.profile.has_countdown
+            );
+            crate::diagnostics::BugReportInput {
+                os_label: format!("Windows {}", std::env::consts::ARCH),
+                display_scale_pct: Some(scale),
+                theme: st.cfg.theme.clone(),
+                language_pref: normalize_language(&st.cfg.language).to_string(),
+                language_active: lang_active,
+                transport_via: st.cfg.transport.clone(),
+                sync_via: st.cfg.sync_transport.clone(),
+                protocol_version: st.cfg.protocol_version.clone(),
+                bulb_count: st.cfg.bulbs.len(),
+                profile_summary: prof,
+                live_sync: st.cfg.live_sync,
+                energy_monitoring: st.cfg.energy_monitoring,
+                global_hotkeys: st.cfg.global_hotkeys,
+                start_with_windows: Some(startup_on),
+                demo_mode: G_DEMO_MODE.load(Ordering::Relaxed),
+                win32_handles: Some((gdi, user)),
+                governor,
+                log_entries: st.log_entries.clone(),
+                trace_events,
             }
-        });
+        } else {
+            crate::diagnostics::BugReportInput {
+                os_label: format!("Windows {}", std::env::consts::ARCH),
+                display_scale_pct: Some(scale),
+                theme: "dark".to_string(),
+                language_pref: "auto".to_string(),
+                language_active: lang_active,
+                transport_via: "auto".to_string(),
+                sync_via: "auto".to_string(),
+                protocol_version: "auto".to_string(),
+                bulb_count: 0,
+                profile_summary: "default".to_string(),
+                live_sync: false,
+                energy_monitoring: false,
+                global_hotkeys: false,
+                start_with_windows: Some(startup_on),
+                demo_mode: G_DEMO_MODE.load(Ordering::Relaxed),
+                win32_handles: Some((gdi, user)),
+                governor,
+                log_entries: Vec::new(),
+                trace_events,
+            }
+        }
+    });
 
-    let mut report = format!(
-        "### SmartBulb-LAN Redacted Diagnostics\n\
-         - **Version:** v{} (Windows {})\n\
-         - **Display Scale:** {}% | **Theme:** {} | **Language:** {}\n\
-         - **Transport:** Via=`{}` | Sync=`{}` | Proto=`{}` | Bulbs={}\n\
-         - **Active Profile:** `{}`\n\
-         - **Options:** GlobalHotkeys={} | StartWithWindows={} | Demo={}\n\
-         - **Win32 Handles:** GDI={} | USER={}\n\
-         \n\
-         #### Recent Activity (Auto-Redacted)\n```\n",
-        env!("CARGO_PKG_VERSION"),
-        std::env::consts::ARCH,
-        scale,
-        theme,
-        lang,
-        transport,
-        sync_via,
-        proto,
-        bulb_cnt,
-        prof_summary,
-        hotkeys_on,
-        startup_on,
-        G_DEMO_MODE.load(Ordering::Relaxed),
-        gdi,
-        user,
-    );
-    for line in logs_tail {
-        report.push_str(&line);
-        report.push('\n');
-    }
-    report.push_str("```\n");
-    report
+    crate::diagnostics::build_unified_bug_report(&input)
 }
 
 pub(super) unsafe fn copy_redacted_diagnostics(hwnd: HWND) -> bool {
@@ -476,12 +389,79 @@ pub(super) unsafe fn copy_redacted_diagnostics(hwnd: HWND) -> bool {
     let upd = UI.with(|c| {
         c.borrow_mut().as_mut().map(|s| {
             s.push_log(if ok {
-                "Copied redacted diagnostics to clipboard (IPs, MACs, IDs, Keys & tokens scrubbed).".to_string()
+                "Copied redacted diagnostics to clipboard (IPs, MACs, IDs, Keys, paths & tokens scrubbed).".to_string()
             } else {
                 "Failed to access Windows clipboard for diagnostics.".to_string()
             })
         })
     });
+    if let Some((hl, txt)) = upd {
+        sync_log_control(hl, &txt);
+    }
+    ok
+}
+
+/// Opens the native Windows "Save As..." dialog (`GetSaveFileNameW`) suggesting
+/// `SmartBulb-LAN_BugReport_YYYYMMDD_HHMMSS.txt` and saves the 100% redacted bug report.
+/// Strictly human-only (`ERR_HUMAN_ONLY` for all AI tiers) and never writes automatically without a human click.
+pub(super) unsafe fn save_redacted_bug_report(hwnd: HWND) -> bool {
+    if G_AUDIT_MODE.load(Ordering::Relaxed) {
+        return false;
+    }
+    let report = build_redacted_diagnostics_report();
+    let default_name = crate::diagnostics::default_bug_report_filename();
+    let mut file_buf = vec![0u16; 1024];
+    let def_w = to_wide(&default_name);
+    let n = def_w.len().min(file_buf.len());
+    file_buf[..n].copy_from_slice(&def_w[..n]);
+
+    let filter: Vec<u16> = if i18n::active_lang() == Lang::PtBr {
+        "Relatório de Bug (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0Todos os Arquivos (*.*)\0*.*\0\0"
+    } else {
+        "Bug Report Text (*.txt)\0*.txt\0Markdown (*.md)\0*.md\0All Files (*.*)\0*.*\0\0"
+    }
+    .encode_utf16()
+    .collect();
+    let title = to_wide(if i18n::active_lang() == Lang::PtBr {
+        "Salvar Relatório de Bug Seguro — SmartBulb-LAN"
+    } else {
+        "Save Redacted Bug Report — SmartBulb-LAN"
+    });
+    let def_ext = to_wide("txt");
+
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as DWORD;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as DWORD;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.lpstrDefExt = def_ext.as_ptr();
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if GetSaveFileNameW(&mut ofn) == 0 {
+        return false;
+    }
+    let chosen = from_wide_slice(&file_buf);
+    if chosen.trim().is_empty() {
+        return false;
+    }
+    let path = std::path::PathBuf::from(chosen.trim());
+    let (ok, log_msg) = match std::fs::write(&path, report.as_bytes()) {
+        Ok(()) => {
+            let fname = path
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_else(|| default_name.clone());
+            (
+                true,
+                format!("Saved redacted bug report to '{fname}' ({} bytes, zero secrets).", report.len()),
+            )
+        }
+        Err(e) => (false, format!("Save Bug Report ERROR: {e}")),
+    };
+    let upd = UI.with(|c| c.borrow_mut().as_mut().map(|s| s.push_log(log_msg)));
     if let Some((hl, txt)) = upd {
         sync_log_control(hl, &txt);
     }

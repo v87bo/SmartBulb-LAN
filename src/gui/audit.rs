@@ -437,7 +437,7 @@ unsafe fn inspect_window(hwnd: HWND, win_name: &str, scale_pct: u32) -> AuditWin
             if name.trim().is_empty() {
                 unlabeled_buttons.push(id);
             }
-        } else if class.eq_ignore_ascii_case("Edit") {
+        } else if class.eq_ignore_ascii_case("Edit") || class.eq_ignore_ascii_case("RICHEDIT50W") {
             let raw = read_window_text_raw(child);
             let redacted = if is_sensitive_ctrl_id(id) {
                 if raw.is_empty() {
@@ -681,6 +681,7 @@ pub(super) fn run_ui_audit(
         // to mathematically verify 0 kernel GDI/USER leaks across all subwindows and Dark <-> Light switches.
         let _ = ensure_tray_icons();
         let _ = get_app_icon_pair();
+        let _ = ensure_richedit_loaded();
         let proc_h = GetCurrentProcess();
         let gdi_before = GetGuiResources(proc_h, GR_GDIOBJECTS) as i32;
         let user_before = GetGuiResources(proc_h, GR_USEROBJECTS) as i32;

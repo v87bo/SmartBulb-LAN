@@ -218,15 +218,16 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
             let h_raw_val = create_child(hwnd, "EDIT", "true", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, s(316), s(498), s(236), s(24), ID_EDIT_RAW_VAL, f_mono);
             let h_btn_raw = mk_btn(560, 496, 102, 28, ID_BTN_SEND_RAW, true);
 
-            // Collapsible Activity Log toggle, Live Sync, Energy & Info, and Cloud Tools (always visible on Tela 1 & 2)
-            let h_btn_toggle_log = mk_btn(16, 559, 82, 22, ID_BTN_TOGGLE_LOG, false);
-            let h_btn_live_sync = mk_btn(104, 559, 104, 22, ID_BTN_LIVE_SYNC, false);
-            let h_btn_energy_info = mk_btn(214, 559, 108, 22, ID_BTN_ENERGY_INFO, false);
-            let h_btn_cloud_tools = mk_btn(328, 559, 96, 22, ID_BTN_CLOUD_TOOLS, false);
+            // Collapsible Activity Log toggle, Save Log, Live Sync, Energy & Info, and Cloud Tools (always visible on Tela 1 & 2)
+            let h_btn_toggle_log = mk_btn(16, 559, 72, 22, ID_BTN_TOGGLE_LOG, false);
+            let h_btn_save_log = mk_btn(92, 559, 76, 22, ID_BTN_SAVE_LOG, false);
+            let h_btn_live_sync = mk_btn(172, 559, 104, 22, ID_BTN_LIVE_SYNC, false);
+            let h_btn_energy_info = mk_btn(280, 559, 106, 22, ID_BTN_ENERGY_INFO, false);
+            let h_btn_cloud_tools = mk_btn(390, 559, 94, 22, ID_BTN_CLOUD_TOOLS, false);
             // Global app/backup footer buttons live exclusively on Tela 1
             let h_btn_about = mk_btn(552, 559, 118, 22, ID_BTN_ABOUT, false);
-            let h_btn_export = mk_btn(676, 559, 100, 22, ID_BTN_EXPORT_CFG, false);
-            let h_btn_import = mk_btn(782, 559, 102, 22, ID_BTN_IMPORT_CFG, true);
+            let h_btn_export = mk_btn(674, 559, 102, 22, ID_BTN_EXPORT_CFG, false);
+            let h_btn_import = mk_btn(780, 559, 104, 22, ID_BTN_IMPORT_CFG, true);
 
             let home_ctrls = vec![
                 h_home_refresh as usize,
@@ -329,6 +330,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 add_tooltip(h_tip, hwnd, h_btn_sync, "Sync structural DeviceProfile (DP IDs, min/max scales, capabilities, Name & Model) using [Sync:] transport.");
                 add_tooltip(h_tip, hwnd, h_btn_routes, "Optional: enable an individual Via (LAN / Cloud QR / Tuya Dev / BLE) for specific bulbs in this group!");
                 add_tooltip(h_tip, hwnd, h_btn_toggle_log, "Hide or show the bottom Activity Log panel (auto-saved). Logs keep recording even while hidden.");
+                add_tooltip(h_tip, hwnd, h_btn_save_log, "Save a redacted Bug Report (.txt) with environment, last 250 logs & Flight Recorder spans (zero secrets).");
                 add_tooltip(h_tip, hwnd, h_btn_live_sync, "Real-time Live Sync & SmartBulb Cloud Pulse (auto-saved).\r\n- LAN: Instant push (<50ms) over TCP 6668.\r\n- Cloud Push: Native WinHTTP WSS (Pulsar) / HTTP/2 SSE (~150ms) with automatic HTTP/2 Harmonic Burst-Decay (400ms active -> 3s/6s/30s idle).");
                 add_tooltip(h_tip, hwnd, h_btn_about, "Open Options & About (EN/PT-BR language, opt-in Global Hotkeys, Start with Windows, Copy Redacted Diagnostics, 2FA AI Access, version & GitHub links).");
                 add_tooltip(h_tip, hwnd, h_btn_export, "Export configuration to a portable JSON backup file (choose clean backup without secrets or full migration backup; CLI also supports PBKDF2-600k encrypted backups).");
@@ -403,6 +405,7 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                 busy_text: String::new(),
                 pending_external_refresh: false,
                 logs: Vec::new(),
+                log_entries: Vec::new(),
                 cust_colors: init_cust,
                 font_title: f_title as usize,
                 font_bold: f_bold as usize,
@@ -1254,6 +1257,11 @@ pub(super) unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: UINT, wparam: WPA
                         });
                         sync_main_window_height(hwnd);
                         InvalidateRect(hwnd, ptr::null(), 0);
+                    }
+                    ID_BTN_SAVE_LOG => {
+                        if !G_AUDIT_MODE.load(Ordering::Relaxed) {
+                            let _ = save_redacted_bug_report(hwnd);
+                        }
                     }
                     ID_BTN_ENERGY_INFO => open_energy_window(hwnd),
                     ID_BTN_CLOUD_TOOLS => open_cloud_tools_window(hwnd),

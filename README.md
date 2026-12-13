@@ -130,7 +130,7 @@ Create a free developer account at [developer.tuya.com](https://developer.tuya.c
 .\SmartBulbLAN-CLI.exe energy --period=7d --currency=USD --sync-cloud          # Energy report + 7d Cloud backfill
 .\SmartBulbLAN-CLI.exe lang en                                                 # auto | en | pt-br
 .\SmartBulbLAN-CLI.exe hotkeys off                                             # Opt-in global hotkeys: on | off
-.\SmartBulbLAN-CLI.exe diag-report                                             # Redacted diagnostics safe for GitHub Issues
+.\SmartBulbLAN-CLI.exe diag-report --save bug_report.txt                        # Save redacted bug report (RFC 3339 + Flight Recorder)
 
 # Cloud BYOK / BYOC, Cloud Tools, Firmware OTA & Phone-Free Pairing
 .\SmartBulbLAN-CLI.exe cloud-regions [id] [sec] [--save]

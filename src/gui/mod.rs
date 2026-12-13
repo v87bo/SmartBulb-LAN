@@ -32,6 +32,7 @@ mod hotkeys;
 mod live_sync;
 mod main_views;
 mod main_win;
+mod md_view;
 mod outcome;
 mod paint;
 pub mod pixel_oracle;
@@ -57,6 +58,7 @@ use hotkeys::*;
 use live_sync::*;
 use main_views::*;
 use main_win::*;
+use md_view::*;
 use outcome::*;
 use paint::*;
 use qr_win::*;
@@ -176,6 +178,7 @@ const ID_BTN_TEMP_2700: u16 = 119;
 const ID_BTN_TEMP_4500: u16 = 121;
 const ID_BTN_TEMP_6500: u16 = 123;
 const ID_ACT_APPLY_BRIGHT: u16 = 124;
+const ID_BTN_SAVE_LOG: u16 = 128;
 
 const ID_BTN_COLOR_PICK: u16 = 130;
 const ID_BTN_COL_RED: u16 = 131;
@@ -774,6 +777,7 @@ struct GuiState {
     busy_text: String,
     pending_external_refresh: bool,
     logs: Vec<String>,
+    log_entries: Vec<crate::diagnostics::LogEntry>,
     cust_colors: [COLORREF; 16],
 
     font_title: usize,
@@ -1044,11 +1048,18 @@ impl GuiState {
     }
 
     fn push_log(&mut self, line: String) -> (usize, String) {
-        let entry = format!("[{}] {}", now_hms(), line);
-        self.logs.push(entry);
-        if self.logs.len() > 120 {
-            let excess = self.logs.len() - 120;
+        let rec = crate::diagnostics::LogEntry::from_raw(&line);
+        let gui_line = rec.format_gui_line();
+        self.logs.push(gui_line);
+        self.log_entries.push(rec);
+        let max_lines = crate::diagnostics::MAX_ACTIVITY_LOG_LINES;
+        if self.logs.len() > max_lines {
+            let excess = self.logs.len() - max_lines;
             self.logs.drain(0..excess);
+        }
+        if self.log_entries.len() > max_lines {
+            let excess = self.log_entries.len() - max_lines;
+            self.log_entries.drain(0..excess);
         }
         (self.h_log, self.logs.join("\r\n"))
     }
@@ -1056,23 +1067,6 @@ impl GuiState {
 
 thread_local! {
     static UI: RefCell<Option<GuiState>> = const { RefCell::new(None) };
-}
-
-fn now_hms() -> String {
-    unsafe {
-        let mut st = SYSTEMTIME {
-            wYear: 0,
-            wMonth: 0,
-            wDayOfWeek: 0,
-            wDay: 0,
-            wHour: 0,
-            wMinute: 0,
-            wSecond: 0,
-            wMilliseconds: 0,
-        };
-        GetLocalTime(&mut st);
-        format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
-    }
 }
 
 fn compute_window_layout_with_height(style: DWORD, client_h_base: i32) -> (u32, i32, i32, i32, i32) {
@@ -1427,6 +1421,19 @@ pub(super) unsafe fn refresh_all_windows_language() {
         SetWindowTextW(ai_hw, wt.as_ptr());
         sync_ai_auth_combos(ai_hw);
     }
+    for (atom, key) in [
+        (&G_CLOUD_HWND, TextKey::CloudWinTitle),
+        (&G_ADV_HWND, TextKey::AdvWinTitle),
+        (&G_QR_HWND, TextKey::QrWinTitle),
+        (&G_ROUTES_HWND, TextKey::RoutesWinTitle),
+    ] {
+        let sw = atom.load(Ordering::Acquire) as HWND;
+        if !sw.is_null() && IsWindow(sw) != 0 {
+            let wt = to_wide(t(key));
+            SetWindowTextW(sw, wt.as_ptr());
+        }
+    }
+    refresh_help_window_content();
 
     let atoms = [
         &G_MAIN_HWND,
@@ -1479,7 +1486,7 @@ where
 pub fn run_gui() -> i32 {
     let cli_args: Vec<String> = std::env::args().skip(1).collect();
     if ai_consent::parse_trace_arg(cli_args.clone()) {
-        crate::trace::enable_tracing(true);
+        crate::trace::enable_extended_tracing();
     }
     if let Some(lang_pref) = parse_lang_arg(cli_args.clone()) {
         i18n::set_active_lang_from_config(&lang_pref);

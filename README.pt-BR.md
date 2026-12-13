@@ -130,7 +130,7 @@ Crie uma conta gratuita em [developer.tuya.com](https://developer.tuya.com/), cr
 .\SmartBulbLAN-CLI.exe energy --period=7d --currency=BRL --sync-cloud          # Relatório de energia + histórico 7d Nuvem
 .\SmartBulbLAN-CLI.exe lang pt-br                                              # auto | en | pt-br
 .\SmartBulbLAN-CLI.exe hotkeys off                                             # Hotkeys globais opt-in: on | off
-.\SmartBulbLAN-CLI.exe diag-report                                             # Diagnóstico redigido seguro para Issues
+.\SmartBulbLAN-CLI.exe diag-report --save bug_report.txt                        # Salva relatório de bug redigido (RFC 3339 + Flight Recorder)
 
 # Nuvem BYOK / BYOC, Ferramentas Nuvem, Firmware OTA e Pareamento Sem Celular
 .\SmartBulbLAN-CLI.exe cloud-regions [id] [sec] [--save]

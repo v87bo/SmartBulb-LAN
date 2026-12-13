@@ -1,19 +1,23 @@
-//! Opt-in Causal Flight Recorder (`src/trace.rs` — zero cost when disabled, auto-redacted).
+//! Always-on RAM-Only Causal Flight Recorder (`src/trace.rs` — 0 disk writes, auto-redacted).
 //!
 //! Records structured causal spans (`trace_id` -> `span_id`, monotonic microsecond timestamps)
 //! across architectural stages (`ui.geometry`, `core.state`, `wire.codec`, `os.boundary`,
-//! `hw.ack`, `ui.commit`, `ai.bridge`, `sim.bulb`) into a bounded in-RAM ring buffer and
-//! exports NDJSON for deterministic replay and zero-screenshot root-cause debugging.
+//! `hw.ack`, `ui.commit`, `ai.bridge`, `sim.bulb`) into a bounded in-RAM ring buffer (`256` spans
+//! by default ~32 KB, expandable to `2048` with `--trace`) and exports NDJSON or bug-report tails.
 
 use serde::Serialize;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-const RING_CAPACITY: usize = 2048;
+/// Default bounded ring-buffer capacity (~32 KB in RAM, 0 bytes written to disk).
+pub const DEFAULT_RING_CAPACITY: usize = 256;
+/// Extended ring-buffer capacity when `--trace` is explicitly requested.
+pub const EXTENDED_RING_CAPACITY: usize = 2048;
 
-static TRACE_ENABLED: AtomicBool = AtomicBool::new(false);
+static TRACE_ENABLED: AtomicBool = AtomicBool::new(true);
+static RING_CAP: AtomicUsize = AtomicUsize::new(DEFAULT_RING_CAPACITY);
 static SEQ_GEN: AtomicU64 = AtomicU64::new(1);
 static TRACE_ID_GEN: AtomicU64 = AtomicU64::new(1);
 static SPAN_ID_GEN: AtomicU64 = AtomicU64::new(1);
@@ -50,6 +54,19 @@ pub fn enable_tracing(enabled: bool) {
     TRACE_ENABLED.store(enabled, Ordering::Release);
 }
 
+/// Enables extended-capacity tracing (`2048` spans) when `--trace` is passed on startup.
+pub fn enable_extended_tracing() {
+    RING_CAP.store(EXTENDED_RING_CAPACITY, Ordering::Release);
+    enable_tracing(true);
+}
+
+#[inline]
+fn current_ring_capacity() -> usize {
+    RING_CAP
+        .load(Ordering::Relaxed)
+        .clamp(DEFAULT_RING_CAPACITY, EXTENDED_RING_CAPACITY)
+}
+
 /// Fast-path inline check (~0.5ns relaxed atomic load; zero allocation when disabled).
 #[inline]
 pub fn is_tracing_enabled() -> bool {
@@ -66,9 +83,9 @@ pub fn next_span_id() -> u64 {
     SPAN_ID_GEN.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Automatically scrubs common secret key=value tokens before storing trace details in RAM.
-pub fn redact_trace_detail(raw: &str) -> String {
-    let mut out = raw.to_string();
+/// Scrubs common secret `key=value` tokens and CWE-117 control chars WITHOUT truncating length.
+pub fn redact_secret_kv(raw: &str) -> String {
+    let mut out = crate::diagnostics::sanitize_log_message(raw);
     for marker in [
         "local_key=",
         "key=",
@@ -94,6 +111,12 @@ pub fn redact_trace_detail(raw: &str) -> String {
             }
         }
     }
+    out
+}
+
+/// Automatically scrubs common secret key=value tokens and CWE-117 control chars before storing trace details in RAM.
+pub fn redact_trace_detail(raw: &str) -> String {
+    let out = redact_secret_kv(raw);
     if out.chars().count() > 240 {
         let cut: String = out.chars().take(237).collect();
         format!("{cut}...")
@@ -128,8 +151,9 @@ pub fn record_span(
         ok,
         detail: redact_trace_detail(detail.as_ref()),
     };
+    let cap = current_ring_capacity();
     if let Ok(mut q) = ring().lock() {
-        if q.len() >= RING_CAPACITY {
+        while q.len() >= cap {
             q.pop_front();
         }
         q.push_back(ev);
@@ -202,8 +226,9 @@ impl TraceGuard {
                 ok,
                 detail: redact_trace_detail(detail.as_ref()),
             };
+            let cap = current_ring_capacity();
             if let Ok(mut q) = ring().lock() {
-                if q.len() >= RING_CAPACITY {
+                while q.len() >= cap {
                     q.pop_front();
                 }
                 q.push_back(ev);
@@ -232,8 +257,9 @@ impl Drop for TraceGuard {
                 ok: true,
                 detail: String::new(),
             };
+            let cap = current_ring_capacity();
             if let Ok(mut q) = ring().lock() {
-                if q.len() >= RING_CAPACITY {
+                while q.len() >= cap {
                     q.pop_front();
                 }
                 q.push_back(ev);
@@ -244,7 +270,7 @@ impl Drop for TraceGuard {
 
 /// Snapshots recorded trace events after `since_seq` (up to `limit`) and formats them as NDJSON.
 pub fn snapshot_events(since_seq: u64, limit: usize) -> (Vec<TraceEvent>, String) {
-    let cap = limit.clamp(1, RING_CAPACITY);
+    let cap = limit.clamp(1, EXTENDED_RING_CAPACITY);
     let events: Vec<TraceEvent> = ring()
         .lock()
         .map(|q| {
@@ -295,13 +321,13 @@ mod tests {
         let sp = g.span_id();
         g.finish(true, "local_key=secret1234567890 dps={20:true}");
         record_span(tid, sp, "hw.ack", "ack_ok", 420, true, "ret=0");
-        enable_tracing(false);
 
         let (events, ndjson) = snapshot_events(0, 50);
         assert!(events.len() >= 2);
         assert!(!ndjson.contains("secret1234567890"));
         assert!(ndjson.contains("\"stage\":\"wire.codec\""));
         assert!(ndjson.contains("\"stage\":\"hw.ack\""));
+        assert!(is_tracing_enabled());
         clear_trace();
     }
 }

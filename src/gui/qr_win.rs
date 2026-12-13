@@ -326,14 +326,14 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                 s(10),
             );
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-            draw_text(hdc, "QR CODE LOGIN (OPTIONAL BYOC — tuya-device-sharing-sdk)", RECT { left: s(18), top: s(11), right: cr.right - s(18), bottom: s(31) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Zero keys bundled. Enter your own Client ID & Schema (auto-saved):", RECT { left: s(18), top: s(32), right: cr.right - s(18), bottom: s(52) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrCardTitle), RECT { left: s(18), top: s(11), right: cr.right - s(18), bottom: s(31) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_text(hdc, t(TextKey::QrCardHint), RECT { left: s(18), top: s(32), right: cr.right - s(18), bottom: s(52) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            draw_text(hdc, "Client ID:", RECT { left: s(18), top: s(56), right: s(114), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Schema:", RECT { left: s(310), top: s(56), right: s(366), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "User Code:", RECT { left: s(18), top: s(88), right: s(114), bottom: s(112) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "App:", RECT { left: s(302), top: s(88), right: s(338), bottom: s(112) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Device ID (opt):", RECT { left: s(18), top: s(120), right: s(114), bottom: s(144) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrLblClientId), RECT { left: s(18), top: s(56), right: s(114), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrLblSchema), RECT { left: s(310), top: s(56), right: s(366), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrLblUserCode), RECT { left: s(18), top: s(88), right: s(114), bottom: s(112) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrLblApp), RECT { left: s(302), top: s(88), right: s(338), bottom: s(112) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::QrLblDevId), RECT { left: s(18), top: s(120), right: s(114), bottom: s(144) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
 
             let (ch_opt, status, is_ok, is_err) = qr_ui()
@@ -371,7 +371,7 @@ unsafe extern "system" fn qr_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lpa
                 G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
                 draw_text(
                     hdc,
-                    "QR Code will appear here\r\n\r\n1. Enter your Client ID & Schema\r\n2. Enter App User Code\r\n3. Optional: Target Device ID\r\n4. Click [Generate QR Code]",
+                    t(TextKey::QrPlaceholder),
                     RECT { left: qr_box.left + s(12), top: qr_box.top + s(48), right: qr_box.right - s(12), bottom: qr_box.bottom - s(12) },
                     col_muted(),
                     f_ui,
@@ -772,7 +772,7 @@ pub(super) unsafe fn open_qr_window(owner: HWND) {
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
     let real_owner = resolve_main_owner(owner);
     let (x, y, w, h) = subwindow_centered_rect(real_owner, 520, 540, style);
-    let title = to_wide("QR Code Login (Optional BYOC — Bring Your Own Client ID)");
+    let title = to_wide(t(TextKey::QrWinTitle));
     let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x, y, w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
     if !hw.is_null() {
         G_QR_HWND.store(hw as usize, Ordering::Release);

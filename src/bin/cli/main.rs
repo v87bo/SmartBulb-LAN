@@ -301,39 +301,75 @@ fn main() {
             }
             Ok(())
         })(),
-        "diag-report" | "bug-report" => {
+        "diag-report" | "bug-report" => (|| -> Result<(), String> {
             let cfg = load_config();
             let active = smartbulb_lan::i18n::resolve_lang(&cfg.language);
-            let report = format!(
-                "### SmartBulb-LAN Redacted Diagnostics\n\
-                 - **Version:** v{} ({} {})\n\
-                 - **Theme:** {} | **Language:** {} (resolved: {})\n\
-                 - **Transport:** Via=`{}` | Sync=`{}` | Proto=`{}` | Bulbs={}\n\
-                 - **Profile:** `{}`\n\
-                 - **Options:** LiveSync={} | EnergyMonitor={} | GlobalHotkeys={}\n\
-                 - **Note:** All IPs, MACs, Device IDs, Local Keys, SSIDs & Cloud tokens are intentionally omitted.",
-                env!("CARGO_PKG_VERSION"),
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                normalize_theme(&cfg.theme),
-                normalize_language(&cfg.language),
-                active.code(),
-                cfg.transport,
-                cfg.sync_transport,
-                cfg.protocol_version,
-                cfg.bulbs.len(),
-                cfg.profile.summary(),
-                cfg.live_sync,
-                cfg.energy_monitoring,
-                cfg.global_hotkeys,
+            let mut save_path: Option<String> = None;
+            let mut idx = 1usize;
+            while idx < args.len() {
+                let a = args[idx].as_str();
+                if let Some(p) = a.strip_prefix("--save=").or_else(|| a.strip_prefix("--out=")) {
+                    if !p.trim().is_empty() {
+                        save_path = Some(p.trim().to_string());
+                    }
+                } else if matches!(a, "--save" | "--out" | "-o") {
+                    if let Some(next) = args.get(idx + 1).filter(|s| !s.starts_with('-')) {
+                        save_path = Some(next.clone());
+                        idx += 1;
+                    } else {
+                        save_path = Some(smartbulb_lan::diagnostics::default_bug_report_filename());
+                    }
+                }
+                idx += 1;
+            }
+            let (trace_events, _) = smartbulb_lan::trace::snapshot_events(
+                0,
+                smartbulb_lan::diagnostics::BUG_REPORT_TRACE_TAIL,
             );
-            if json_mode {
+            let report = smartbulb_lan::diagnostics::build_unified_bug_report(
+                &smartbulb_lan::diagnostics::BugReportInput {
+                    os_label: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+                    display_scale_pct: None,
+                    theme: normalize_theme(&cfg.theme).to_string(),
+                    language_pref: normalize_language(&cfg.language).to_string(),
+                    language_active: active.code().to_string(),
+                    transport_via: cfg.transport.clone(),
+                    sync_via: cfg.sync_transport.clone(),
+                    protocol_version: cfg.protocol_version.clone(),
+                    bulb_count: cfg.bulbs.len(),
+                    profile_summary: cfg.profile.summary(),
+                    live_sync: cfg.live_sync,
+                    energy_monitoring: cfg.energy_monitoring,
+                    global_hotkeys: cfg.global_hotkeys,
+                    start_with_windows: None,
+                    demo_mode: false,
+                    win32_handles: None,
+                    governor: None,
+                    log_entries: Vec::new(),
+                    trace_events,
+                },
+            );
+            if let Some(dest) = save_path {
+                std::fs::write(&dest, report.as_bytes())
+                    .map_err(|e| format!("Failed to save bug report to '{dest}': {e}"))?;
+                if json_mode {
+                    println!(
+                        "{}",
+                        json!({ "ok": true, "saved_to": dest, "bytes": report.len(), "report": report })
+                    );
+                } else {
+                    println!(
+                        "Saved redacted bug report to '{dest}' ({} bytes, zero secrets).",
+                        report.len()
+                    );
+                }
+            } else if json_mode {
                 println!("{}", json!({ "ok": true, "report": report }));
             } else {
                 println!("{report}");
             }
             Ok(())
-        }
+        })(),
         "energy-monitor" => (|| -> Result<(), String> {
             let mut cfg = load_config();
             if let Some(arg) = args.get(1) {

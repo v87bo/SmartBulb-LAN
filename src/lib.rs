@@ -5,6 +5,7 @@ pub mod ap_provisioning;
 pub mod ble;
 pub mod cloud_push;
 pub mod config;
+pub mod diagnostics;
 pub mod energy;
 #[cfg(windows)]
 pub mod gui;

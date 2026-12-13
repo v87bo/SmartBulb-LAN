@@ -481,6 +481,8 @@ pub fn is_permanent_human_only_hw_ctrl_id(id: u16) -> bool {
             | ID_ABOUT_BTN_DONATE
             | ID_ABOUT_BTN_CFG_DIR
             | ID_ABOUT_BTN_DIAG
+            | ID_ABOUT_BTN_SAVE_LOG
+            | ID_BTN_SAVE_LOG
     )
 }
 
@@ -703,6 +705,8 @@ mod tests {
             ID_ABOUT_BTN_DONATE,
             ID_ABOUT_BTN_CFG_DIR,
             ID_ABOUT_BTN_DIAG,
+            ID_ABOUT_BTN_SAVE_LOG,
+            ID_BTN_SAVE_LOG,
         ] {
             assert_eq!(
                 authorize_action(AiTier::Unrestricted, "click", Some(locked_id), "cloud").unwrap_err().0,

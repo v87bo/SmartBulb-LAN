@@ -1,5 +1,6 @@
 use super::*;
-use crate::energy::{self, EnergyPeriod, PowerReading};
+use crate::diagnostics::{build_device_info_doc, build_home_summary_doc, HomeBulbSummaryRow, StructuredDoc};
+use crate::energy::{self, EnergyPeriod};
 use crate::tuya_cloud_ext::{self, DeviceFullInfo};
 
 // =========================================================================
@@ -22,6 +23,7 @@ static G_ENG_GEN: AtomicU32 = AtomicU32::new(0);
 
 static G_ENG_INFO_CACHE: OnceLock<Mutex<HashMap<String, DeviceFullInfo>>> = OnceLock::new();
 static G_ENG_OUTCOME: OnceLock<Mutex<Option<EnergyWinOutcome>>> = OnceLock::new();
+static G_ENG_INFO_DOC: OnceLock<Mutex<Option<StructuredDoc>>> = OnceLock::new();
 
 const ENG_CURRENCY_OPTIONS: [&str; 4] = ["$", "R$", "€", "£"];
 
@@ -41,6 +43,26 @@ fn eng_bulb_cache_key(b: &BulbEntry, idx: usize) -> String {
 
 fn eng_outcome_slot() -> &'static Mutex<Option<EnergyWinOutcome>> {
     G_ENG_OUTCOME.get_or_init(|| Mutex::new(None))
+}
+
+fn eng_info_doc_slot() -> &'static Mutex<Option<StructuredDoc>> {
+    G_ENG_INFO_DOC.get_or_init(|| Mutex::new(None))
+}
+
+/// Re-renders Card 3 Technical Info in the active Dark/Light theme (called on live theme toggle).
+pub(super) unsafe fn refresh_energy_info_view() {
+    let hw = G_ENERGY_HWND.load(Ordering::Acquire) as HWND;
+    let h_info = G_ENG_INFO_EDIT.load(Ordering::Acquire) as HWND;
+    if hw.is_null() || IsWindow(hw) == 0 || h_info.is_null() || IsWindow(h_info) == 0 {
+        return;
+    }
+    if let Ok(g) = eng_info_doc_slot().lock() {
+        if let Some(doc) = g.as_ref() {
+            let rtf = structured_doc_to_rtf(doc, is_light_theme());
+            let plain = doc.to_plain_text();
+            apply_rich_content(h_info, &rtf, &plain);
+        }
+    }
 }
 
 enum EnergyWinOutcome {
@@ -113,87 +135,7 @@ fn parse_f64_flexible(raw: &str) -> Option<f64> {
     if v.is_finite() { Some(v) } else { None }
 }
 
-fn format_device_info_text(
-    info: &DeviceFullInfo,
-    live_pwr: Option<&PowerReading>,
-    active_dp_keys: &[String],
-) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    let online_lbl = match info.online {
-        Some(true) => "Online",
-        Some(false) => "Offline",
-        None => "Not queried (click [Refresh Info & Signal])",
-    };
-    let rssi_lbl = match info.rssi_dbm {
-        Some(dbm) => format!("{dbm} dBm ({})", info.rssi_quality),
-        None => "No RSSI sample (requires Tuya Dev / click [Refresh Info & Signal])".to_string(),
-    };
-    let pwr_lbl = match live_pwr {
-        Some(r) => format!("{:.2} W  [{} | mode={}]", r.watts, r.source_label, r.mode_label),
-        None => format!("Waiting for reading (calibrated: {:.1}W / standby {:.1}W)", info.rated_watts, info.standby_watts),
-    };
-    let has_hw_sensor = info.hardware_power_sensor || live_pwr.is_some_and(|r| r.is_hardware_sensor);
-    let sensor_lbl = if has_hw_sensor {
-        "Yes (hardware cur_power DP active)"
-    } else {
-        "No (no hardware wattmeter — calibrated LED model)"
-    };
-    let dps_lbl = if active_dp_keys.is_empty() {
-        "Not read yet".to_string()
-    } else {
-        active_dp_keys.join(", ")
-    };
-    let tz_cloud = if info.time_zone.is_empty() {
-        "Not fetched from cloud (click [Refresh Info & Signal])".to_string()
-    } else {
-        info.time_zone.clone()
-    };
-    let sources = if info.cloud_sources.is_empty() {
-        "Local Only / Not synced".to_string()
-    } else {
-        info.cloud_sources.join(" + ").to_ascii_uppercase()
-    };
-
-    lines.push(format!("Name / Model      : {}  |  Model: {}", info.name, if info.model.is_empty() { "-" } else { &info.model }));
-    lines.push(format!("Product / Categ.  : {}  |  Key: {}  |  Cat: {}",
-        if info.product_name.is_empty() { "-" } else { &info.product_name },
-        if info.product_key.is_empty() { "-" } else { &info.product_key },
-        if info.category.is_empty() { "-" } else { &info.category },
-    ));
-    lines.push(format!("Device ID / UUID  : {}  |  UUID: {}",
-        if info.device_id.is_empty() { "<empty>" } else { &info.device_id },
-        if info.uuid.is_empty() { "-" } else { &info.uuid },
-    ));
-    lines.push(format!("LAN IP : Port     : {}  |  LAN Protocol: v{}",
-        if info.lan_ip_port.is_empty() { "<not discovered>" } else { &info.lan_ip_port },
-        info.protocol_version,
-    ));
-    lines.push(format!("Wi-Fi / BLE MAC   : Wi-Fi: {}  |  BLE: {}",
-        if info.wifi_mac.is_empty() { "<not discovered>" } else { &info.wifi_mac },
-        if info.ble_mac.is_empty() { "-" } else { &info.ble_mac },
-    ));
-    lines.push(format!("Public IP (WAN)   : {}  |  Online: {}",
-        if info.wan_ip.is_empty() { "-" } else { &info.wan_ip },
-        online_lbl,
-    ));
-    lines.push(format!("Wi-Fi Signal RSSI : {rssi_lbl}"));
-    lines.push(format!("Time Zone         : Bulb (Cloud): {tz_cloud}  |  Windows: {} ({})",
-        info.local_time_zone, info.local_utc_offset
-    ));
-    lines.push(format!("Live Power        : {pwr_lbl}"));
-    lines.push(format!("Wattmeter Sensor  : {sensor_lbl}"));
-    lines.push(format!("Active DPs        : {dps_lbl}"));
-    lines.push(format!("Firmware / Key    : Firmware: {}  |  Local Key: {}",
-        if info.firmware_version.is_empty() { "-" } else { &info.firmware_version },
-        if info.local_key_configured { "Configured (16 chars, DPAPI protected)" } else { "Missing" },
-    ));
-    lines.push(format!("Cloud / Region    : Sources: {sources}  |  Region: {} ({})", info.cloud_region, info.cloud_endpoint));
-    lines.push(format!("DP Profile        : {}", info.dp_profile_summary));
-    for n in &info.notes {
-        lines.push(format!("Note              : {n}"));
-    }
-    lines.join("\r\n")
-}
+// Structured technical info is built in `crate::diagnostics::build_device_info_doc` / `build_home_summary_doc`.
 
 struct BulbSampleInput {
     key: String,
@@ -360,23 +302,17 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
                         _ => a.cmp(b),
                     }
                 });
+                let lang = i18n::active_lang();
                 Some((
                     tariff,
                     currency,
                     Some((b.rated_watts, b.standby_watts)),
-                    format_device_info_text(&info, Some(&live_r), &dp_keys),
+                    build_device_info_doc(&info, Some(&live_r), &dp_keys, lang),
                 ))
             }
             None => {
-                let mut lines = vec![format!(
-                    "Home Summary — {} Saved Bulb(s)  |  Rate: {}/kWh  |  Windows TZ: {} ({})",
-                    st.cfg.bulbs.len(),
-                    fmt_cost(tariff, &currency),
-                    crate::util::local_timezone_id(),
-                    crate::util::local_utc_offset_label(),
-                )];
-                lines.push("Select an individual bulb in [Target:] above to inspect all technical fields and calibrate watts.".to_string());
-                lines.push(String::new());
+                let lang = i18n::active_lang();
+                let mut rows: Vec<HomeBulbSummaryRow> = Vec::with_capacity(st.cfg.bulbs.len());
                 for (i, b) in st.cfg.bulbs.iter().enumerate() {
                     let bs = st.bulb_state_at(i);
                     let bk = energy::bulb_energy_key(b, i);
@@ -393,27 +329,28 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
                             energy::extract_hardware_power_watts(&bs.raw_dps),
                         )
                     });
-                    let ip_disp = if b.ip.is_empty() { "<no IP>" } else { b.ip.as_str() };
-                    let mac_disp = if b.wifi_mac.is_empty() { "-" } else { b.wifi_mac.as_str() };
-                    let rssi_disp = b.last_rssi_dbm.map(|v| format!("{v}dBm")).unwrap_or_else(|| "-".to_string());
-                    lines.push(format!(
-                        "{}. {} | {:.2}W ({:.0}W rated) | LAN={} | MAC={} | RSSI={} | TZ={}",
-                        i + 1,
-                        b.name,
-                        r.watts,
-                        b.rated_watts,
-                        ip_disp,
-                        mac_disp,
-                        rssi_disp,
-                        if b.cloud_time_zone.is_empty() { "-" } else { b.cloud_time_zone.as_str() },
-                    ));
+                    rows.push(HomeBulbSummaryRow {
+                        index_1based: i + 1,
+                        name: b.name.clone(),
+                        watts: r.watts,
+                        rated_watts: b.rated_watts,
+                        online: bs.online,
+                        power_on: bs.power,
+                        ip: b.ip.clone(),
+                        wifi_mac: b.wifi_mac.clone(),
+                        rssi_dbm: b.last_rssi_dbm,
+                        time_zone: b.cloud_time_zone.clone(),
+                    });
                 }
-                Some((tariff, currency, None, lines.join("\r\n")))
+                let tz_id = crate::util::local_timezone_id();
+                let tz_off = crate::util::local_utc_offset_label();
+                let doc = build_home_summary_doc(tariff, &currency, &tz_id, &tz_off, &rows, lang);
+                Some((tariff, currency, None, doc))
             }
         }
     });
 
-    if let Some((tariff, currency, bulb_cal, info_text)) = snap {
+    if let Some((tariff, currency, bulb_cal, info_doc)) = snap {
         let hc = G_ENG_CURRENCY.load(Ordering::Acquire) as HWND;
         if !hc.is_null() && IsWindow(hc) != 0 {
             let cur_idx = ENG_CURRENCY_OPTIONS
@@ -436,7 +373,12 @@ unsafe fn eng_sync_calibration_and_info(hwnd: HWND) {
             EnableWindow(hw, 0);
             EnableWindow(hs, 0);
         }
-        set_edit_string(G_ENG_INFO_EDIT.load(Ordering::Acquire), &info_text);
+        let rtf = structured_doc_to_rtf(&info_doc, is_light_theme());
+        let plain = info_doc.to_plain_text();
+        if let Ok(mut g) = eng_info_doc_slot().lock() {
+            *g = Some(info_doc);
+        }
+        apply_rich_content(G_ENG_INFO_EDIT.load(Ordering::Acquire) as HWND, &rtf, &plain);
     }
     InvalidateRect(hwnd, ptr::null(), 0);
 }
@@ -984,17 +926,15 @@ unsafe extern "system" fn energy_wnd_proc(
             create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(504), s(428), s(178), s(28), ID_ENG_BTN_REFRESH_INFO, f_bold);
             create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(690), s(428), s(122), s(28), ID_ENG_BTN_COPY_INFO, f_bold);
 
-            let h_info = create_child(
+            let h_info = create_rich_viewer(
                 hwnd,
-                "EDIT",
-                "",
-                WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
                 s(28),
                 s(464),
                 s(784),
                 s(184),
                 ID_ENG_EDIT_INFO,
                 f_mono,
+                p,
             );
             G_ENG_INFO_EDIT.store(h_info as usize, Ordering::Release);
 
@@ -1020,6 +960,12 @@ unsafe extern "system" fn energy_wnd_proc(
             SetTextColor(wparam as HDC, col_text());
             SetBkColor(wparam as HDC, col_input_bg());
             G_BRUSH_INPUT.load(Ordering::Acquire) as LRESULT
+        }
+        WM_NOTIFY => {
+            if handle_rich_notify(hwnd, lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_DRAWITEM => {
             let dis = &*(lparam as *const DRAWITEMSTRUCT);
@@ -1218,7 +1164,11 @@ unsafe extern "system" fn energy_wnd_proc(
                     eng_sync_calibration_and_info(hwnd);
                 }
                 ID_ENG_BTN_COPY_INFO => {
-                    let txt = read_edit_string(G_ENG_INFO_EDIT.load(Ordering::Acquire) as HWND);
+                    let txt = eng_info_doc_slot()
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|d| d.to_plain_text()))
+                        .unwrap_or_else(|| read_edit_string(G_ENG_INFO_EDIT.load(Ordering::Acquire) as HWND));
                     let ok = copy_text_to_clipboard(hwnd, &txt);
                     let log_upd = UI.with(|cell| {
                         cell.borrow_mut().as_mut().map(|st| {
@@ -1480,13 +1430,17 @@ mod energy_win_tests {
         };
         let info = tuya_cloud_ext::build_local_device_info(&cfg, &bulb);
         let dp_list = vec!["20".to_string(), "21".to_string(), "22".to_string()];
-        let txt = format_device_info_text(&info, None, &dp_list);
+        let doc = build_device_info_doc(&info, None, &dp_list, Lang::En);
+        let txt = doc.to_plain_text();
         assert!(txt.contains("Bedroom"));
         assert!(txt.contains("192.168.1.50:6668"));
         assert!(txt.contains("AA:BB:CC:DD:EE:FF"));
         assert!(txt.contains("-54 dBm"));
         assert!(txt.contains("-03:00"));
         assert!(txt.contains("20, 21, 22"));
-        assert!(txt.contains("no hardware wattmeter"));
+        assert!(txt.contains("calibrated LED model"));
+        let rtf = structured_doc_to_rtf(&doc, false);
+        assert!(rtf.starts_with("{\\rtf1\\ansi"));
+        assert!(rtf.contains("Bedroom"));
     }
 }

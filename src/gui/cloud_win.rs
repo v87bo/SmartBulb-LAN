@@ -218,14 +218,14 @@ unsafe extern "system" fn cloud_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 s(10),
             );
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-            draw_text(hdc, "1. TUYA DEVELOPER ACCOUNT (BYOK — developer.tuya.com)", RECT { left: s(20), top: s(12), right: cr.right - s(20), bottom: s(32) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Enter keys -> [Detect Servers] or pick a region -> [Fetch Devices & Keys].", RECT { left: s(20), top: s(34), right: cr.right - s(20), bottom: s(54) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudCardTitle), RECT { left: s(20), top: s(12), right: cr.right - s(20), bottom: s(32) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_text(hdc, t(TextKey::CloudCardHint), RECT { left: s(20), top: s(34), right: cr.right - s(20), bottom: s(54) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            draw_text(hdc, "Region / Server:", RECT { left: s(20), top: s(58), right: s(152), bottom: s(82) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Endpoint Host:", RECT { left: s(20), top: s(89), right: s(152), bottom: s(113) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Access ID:", RECT { left: s(20), top: s(121), right: s(152), bottom: s(145) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Access Secret:", RECT { left: s(20), top: s(153), right: s(152), bottom: s(177) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "App UID (optional):", RECT { left: s(20), top: s(185), right: s(152), bottom: s(209) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudLblRegion), RECT { left: s(20), top: s(58), right: s(152), bottom: s(82) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudLblEndpoint), RECT { left: s(20), top: s(89), right: s(152), bottom: s(113) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudLblAccessId), RECT { left: s(20), top: s(121), right: s(152), bottom: s(145) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudLblSecret), RECT { left: s(20), top: s(153), right: s(152), bottom: s(177) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::CloudLblUid), RECT { left: s(20), top: s(185), right: s(152), bottom: s(209) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
             G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
 
             EndPaint(hwnd, &ps);
@@ -993,7 +993,7 @@ pub(super) unsafe fn open_cloud_window(owner: HWND) {
     let x = wa.left + ((wa.right - wa.left) - w) / 2;
     let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
 
-    let title = to_wide("Tuya Developer (developer.tuya.com) — Keys, Specs & OTA");
+    let title = to_wide(t(TextKey::CloudWinTitle));
     let real_owner = resolve_main_owner(owner);
     let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x.max(wa.left), y.max(wa.top), w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
     if !hw.is_null() {

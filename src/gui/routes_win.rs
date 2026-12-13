@@ -286,15 +286,13 @@ unsafe extern "system" fn routes_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM,
                 G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
                 draw_text(
                     hdc,
-                    "GROUP CONTROL — OPTIONAL PER-BULB VIA OVERRIDE",
+                    t(TextKey::RoutesHeader),
                     RECT { left: s(18), top: s(12), right: cr.right - s(18), bottom: s(32) },
                     col_blue(),
                     f_bold,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
-                let sub = format!(
-                    "Check [ ] to force an individual Via; unchecked bulbs follow Group Via ({group_via_lbl})."
-                );
+                let sub = format!("{} ({group_via_lbl}).", t(TextKey::RoutesSubPrefix));
                 draw_text(
                     hdc,
                     &sub,
@@ -561,7 +559,7 @@ pub(super) unsafe fn open_routes_window(owner: HWND) {
     let x = wa.left + ((wa.right - wa.left) - w) / 2;
     let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
 
-    let title = to_wide("Group Control — Per-Bulb Via Override");
+    let title = to_wide(t(TextKey::RoutesWinTitle));
     let real_owner = resolve_main_owner(owner);
     let hw = CreateWindowExW(
         0,

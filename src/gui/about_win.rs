@@ -6,7 +6,7 @@ pub(super) const APP_SPONSOR_URL: &str = "https://github.com/sponsors/v87bo";
 pub(super) const ID_ABOUT_BTN_DONATE: u16 = 360;
 pub(super) const ID_ABOUT_BTN_GITHUB: u16 = 361;
 pub(super) const ID_ABOUT_BTN_CFG_DIR: u16 = 362;
-pub(super) const ID_ABOUT_BTN_CREDITS: u16 = 363;
+pub(super) const ID_ABOUT_BTN_SAVE_LOG: u16 = 363;
 pub(super) const ID_ABOUT_COMBO_LANG: u16 = 364;
 pub(super) const ID_ABOUT_BTN_HOTKEYS: u16 = 365;
 pub(super) const ID_ABOUT_BTN_STARTUP: u16 = 366;
@@ -86,7 +86,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
             let h_git = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(404), s(268), s(34), ID_ABOUT_BTN_GITHUB, f_bold);
             let h_rel = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(404), s(268), s(34), ID_ABOUT_BTN_DONATE, f_bold);
             let h_cfg = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(20), s(444), s(268), s(34), ID_ABOUT_BTN_CFG_DIR, f_bold);
-            let h_crd = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(444), s(268), s(34), ID_ABOUT_BTN_CREDITS, f_bold);
+            let h_sav = create_child(hwnd, "BUTTON", "", BS_OWNERDRAW | WS_TABSTOP, s(296), s(444), s(268), s(34), ID_ABOUT_BTN_SAVE_LOG, f_bold);
 
             let h_tip = create_tooltip_window(hwnd, p);
             if !h_tip.is_null() {
@@ -98,7 +98,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 add_tooltip(h_tip, hwnd, h_git, "Open the SmartBulb-LAN GitHub repository (source code, architecture & issue tracker).");
                 add_tooltip(h_tip, hwnd, h_rel, "Support SmartBulb-LAN: GitHub Sponsors (github.com/sponsors/v87bo), Ko-fi (ko-fi.com/v87bo) or Pix (v87bo@proton.me).");
                 add_tooltip(h_tip, hwnd, h_cfg, "Open the local folder containing smartbulb_config.json in Windows Explorer.");
-                add_tooltip(h_tip, hwnd, h_crd, "Open the Quick Guide with full MIT license & open-source dependency credits.");
+                add_tooltip(h_tip, hwnd, h_sav, "Save a complete, automatically redacted bug report (.txt) with environment, last 250 logs & Flight Recorder spans.");
             }
             0
         }
@@ -180,7 +180,7 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
             );
             let scale_str = format!(
-                "{} {}% (Per-Monitor DPI v2)  |  Copyright (c) 2026 Jaefferson Queiroz",
+                "{} {}%  ·  © 2026 Jaefferson Queiroz",
                 t(TextKey::AboutDisplayScalePrefix),
                 p
             );
@@ -330,8 +330,8 @@ unsafe extern "system" fn about_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, 
                             .unwrap_or_else(|| ".".to_string());
                         shell_open_target(hwnd, &dir);
                     }
-                    ID_ABOUT_BTN_CREDITS if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
-                        open_help_window(hwnd);
+                    ID_ABOUT_BTN_SAVE_LOG if !G_AUDIT_MODE.load(Ordering::Relaxed) => {
+                        let _ = save_redacted_bug_report(hwnd);
                     }
                     _ => {}
                 }

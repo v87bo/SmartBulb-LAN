@@ -64,11 +64,11 @@ unsafe extern "system" fn adv_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                 s(10),
             );
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-            draw_text(hdc, "1. PAIR BULB TO TUYA DEVELOPER ACCOUNT (NO PHONE!)", RECT { left: s(20), top: s(12), right: cr.right - s(20), bottom: s(32) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Reset bulb (off/on 3x-6x until blinking fast), enter 2.4 GHz Wi-Fi below & click Pair:", RECT { left: s(20), top: s(33), right: cr.right - s(20), bottom: s(53) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvCard1Title), RECT { left: s(20), top: s(12), right: cr.right - s(20), bottom: s(32) }, col_green(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_text(hdc, t(TextKey::AdvCard1Hint), RECT { left: s(20), top: s(33), right: cr.right - s(20), bottom: s(53) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
 
-            draw_text(hdc, "Wi-Fi 2.4G Name:", RECT { left: s(20), top: s(56), right: s(132), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "Password:", RECT { left: s(310), top: s(56), right: s(378), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvLblWifi), RECT { left: s(20), top: s(56), right: s(132), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvLblPass), RECT { left: s(310), top: s(56), right: s(378), bottom: s(80) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             draw_round_box(
                 hdc,
@@ -77,16 +77,16 @@ unsafe extern "system" fn adv_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lp
                 col_border(),
                 s(10),
             );
-            draw_text(hdc, "2. OPTIONAL: AP HOTSPOT (NO BLUETOOTH) & BLE DIAGNOSTICS", RECT { left: s(20), top: s(143), right: cr.right - s(20), bottom: s(163) }, col_amber(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "BLE MAC (auto):", RECT { left: s(20), top: s(170), right: s(132), bottom: s(194) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "UUID:", RECT { left: s(304), top: s(170), right: s(348), bottom: s(194) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            draw_text(hdc, "AP Token (auto):", RECT { left: s(20), top: s(202), right: s(132), bottom: s(226) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvCard2Title), RECT { left: s(20), top: s(143), right: cr.right - s(20), bottom: s(163) }, col_amber(), f_bold, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            draw_text(hdc, t(TextKey::AdvLblMac), RECT { left: s(20), top: s(170), right: s(132), bottom: s(194) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvLblUuid), RECT { left: s(304), top: s(170), right: s(348), bottom: s(194) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            draw_text(hdc, t(TextKey::AdvLblToken), RECT { left: s(20), top: s(202), right: s(132), bottom: s(226) }, col_muted(), f_ui, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
             G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
             draw_text(
                 hdc,
-                "Destination: phone-free pairing (BLE / AP) binds directly to your Tuya Developer (BYOK) project.\r\nWant the bulb in the Smart Life app / Cloud QR too? Pair once in Smart Life on your phone, then import via [Cloud / QR Setup].\r\nAP mode (no Bluetooth): [Gen AP Token] while online -> connect Wi-Fi to 'SmartLife-XXXX' (slow blink) -> [Send Wi-Fi (AP)].",
-                RECT { left: s(20), top: s(280), right: cr.right - s(20), bottom: cr.bottom - s(10) },
+                t(TextKey::AdvFooterHint),
+                RECT { left: s(20), top: s(282), right: cr.right - s(20), bottom: cr.bottom - s(10) },
                 col_muted(),
                 f_ui,
                 DT_LEFT | DT_WORDBREAK,
@@ -704,7 +704,7 @@ pub(super) unsafe fn open_adv_window(owner: HWND) {
     let x = wa.left + ((wa.right - wa.left) - w) / 2;
     let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
 
-    let title = to_wide("Pair Bulb (Tuya Developer — No Phone) — BLE & AP");
+    let title = to_wide(t(TextKey::AdvWinTitle));
     let real_owner = resolve_main_owner(owner);
     let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x.max(wa.left), y.max(wa.top), w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
     if !hw.is_null() {

@@ -158,8 +158,8 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_BTN_SYNC_SPECS => (rgb(14, 116, 144), t(TextKey::BtnSyncSpecs), None, col_card(), None),
         ID_HOME_BTN_BLE => (rgb(67, 56, 202), t(TextKey::BtnPairBle), None, col_card(), None),
         ID_BTN_GROUP_ROUTES => (rgb(67, 56, 202), t(TextKey::BtnPerBulbVia), None, col_card(), None),
-        ID_ROUTES_BTN_CLEAR => (rgb(146, 64, 14), "Clear All Overrides", None, col_bg(), None),
-        ID_ROUTES_BTN_CLOSE => (rgb(21, 128, 61), "Done", None, col_bg(), None),
+        ID_ROUTES_BTN_CLEAR => (rgb(146, 64, 14), t(TextKey::RoutesBtnClear), None, col_bg(), None),
+        ID_ROUTES_BTN_CLOSE => (rgb(21, 128, 61), t(TextKey::RoutesBtnDone), None, col_bg(), None),
         ID_ROUTES_BTN_UP => (neutral.0, "Up", neutral.1, col_bg(), neutral.2),
         ID_ROUTES_BTN_DN => (neutral.0, "Dn", neutral.1, col_bg(), neutral.2),
         ID_ROUTES_CHK_BASE..=ID_ROUTES_CHK_END => (col_input_bg(), "Override", None, col_card(), None),
@@ -201,6 +201,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_BTN_TIMER_0 => (danger_sec, t(TextKey::BtnClearTimer), None, col_card(), None),
         ID_BTN_SEND_RAW => (rgb(79, 70, 229), t(TextKey::BtnSendDp), None, col_card(), None),
         ID_BTN_TOGGLE_LOG => (neutral.0, t(TextKey::BtnHideLog), neutral.1, col_bg(), neutral.2),
+        ID_BTN_SAVE_LOG => (neutral.0, t(TextKey::BtnSaveLog), neutral.1, col_bg(), neutral.2),
         ID_BTN_LIVE_SYNC => (rgb(21, 128, 61), t(TextKey::BtnLiveSyncOn), None, col_bg(), None),
         ID_BTN_ENERGY_INFO => (rgb(5, 150, 105), t(TextKey::BtnEnergyInfo), None, col_bg(), None),
         ID_BTN_CLOUD_TOOLS => (rgb(14, 116, 144), t(TextKey::BtnCloudTools), None, col_bg(), None),
@@ -210,7 +211,7 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_ABOUT_BTN_DONATE => (rgb(5, 150, 105), t(TextKey::AboutBtnReleases), None, col_bg(), None),
         ID_ABOUT_BTN_GITHUB => (rgb(37, 99, 235), t(TextKey::AboutBtnGithub), None, col_bg(), None),
         ID_ABOUT_BTN_CFG_DIR => (neutral.0, t(TextKey::AboutBtnOpenCfgDir), neutral.1, col_bg(), neutral.2),
-        ID_ABOUT_BTN_CREDITS => (rgb(67, 56, 202), t(TextKey::AboutBtnCredits), None, col_bg(), None),
+        ID_ABOUT_BTN_SAVE_LOG => (rgb(67, 56, 202), t(TextKey::AboutBtnSaveLog), None, col_bg(), None),
         ID_ABOUT_BTN_HOTKEYS => (neutral.0, t(TextKey::AboutBtnHotkeysOff), neutral.1, col_card(), neutral.2),
         ID_ABOUT_BTN_STARTUP => (neutral.0, t(TextKey::AboutBtnStartupOff), neutral.1, col_card(), neutral.2),
         ID_ABOUT_BTN_DIAG => (rgb(14, 116, 144), t(TextKey::AboutBtnCopyDiag), None, col_card(), None),
@@ -222,26 +223,26 @@ pub(super) fn button_style(id: u16) -> (COLORREF, &'static str, Option<COLORREF>
         ID_AIAUTH_BTN_COPY => (rgb(14, 116, 144), t(TextKey::AiAuthBtnCopy), None, col_card(), None),
         ID_AIAUTH_BTN_ROTATE => (neutral.0, t(TextKey::AiAuthBtnRotate), neutral.1, col_card(), neutral.2),
         ID_AIAUTH_BTN_REVOKE => (rgb(185, 28, 28), t(TextKey::AiAuthBtnRevoke), None, col_card(), None),
-        ID_CLOUD_BTN_DEVS => (rgb(21, 128, 61), "Fetch Devices & Keys", None, col_bg(), None),
-        ID_CLOUD_BTN_TOKEN => (rgb(37, 99, 235), "Pair New Bulb ->", None, col_bg(), None),
-        ID_CLOUD_BTN_REFRESH_SPEC => (rgb(15, 118, 110), "Refresh Bulb Specs", None, col_bg(), None),
-        ID_CLOUD_BTN_CHECK_FW => (rgb(37, 99, 235), "Check Firmware", None, col_bg(), None),
-        ID_CLOUD_BTN_UPDATE_FW => (rgb(180, 83, 9), "Update Firmware", None, col_bg(), None),
-        ID_CLOUD_BTN_REDETECT_LOCAL => (rgb(67, 56, 202), "Re-Detect Profile (LAN/BLE)", None, col_bg(), None),
-        ID_CLOUD_BTN_CLEAR => (rgb(146, 64, 14), "Clear Developer Keys (Offline)", None, col_bg(), None),
-        ID_CLOUD_BTN_UNBIND_DEV => (rgb(153, 27, 27), "Unbind Bulb (Tuya Developer)", None, col_bg(), None),
-        ID_CLOUD_BTN_UNBIND_BLE => (danger_sec, "Unbind Bulb (Bluetooth LE)", None, col_bg(), None),
-        ID_CLOUD_BTN_QR_WIN => (rgb(30, 64, 175), "QR Login (Optional BYOC — Bring Your Own Client ID) ->", None, col_bg(), None),
-        ID_CLOUD_BTN_DETECT_REG => (rgb(14, 116, 144), "Detect Servers", None, col_card(), None),
-        ID_QR_BTN_MINT => (rgb(5, 150, 105), "Generate QR Code", None, col_bg(), None),
-        ID_QR_BTN_FETCH => (rgb(37, 99, 235), "Fetch Devices (Session)", None, col_bg(), None),
-        ID_QR_BTN_LOGOUT => (rgb(146, 64, 14), "Sign Out QR Session", None, col_bg(), None),
-        ID_QR_BTN_UNBIND_BLE => (rgb(153, 27, 27), "Unbind Bulb (Bluetooth LE)", None, col_bg(), None),
-        ID_ADV_BTN_SCAN_BLE => (rgb(29, 78, 216), "Scan BLE", None, col_card(), None),
-        ID_ADV_BTN_PROBE_BLE => (rgb(67, 56, 202), "BLE Diagnostics", None, col_card(), None),
-        ID_ADV_BTN_GEN_TOK => (rgb(37, 99, 235), "Gen AP Token", None, col_card(), None),
-        ID_ADV_BTN_PROV_BLE => (rgb(21, 128, 61), "1-Click Pair Bulb to Account (Bluetooth - No Phone!)", None, col_card(), None),
-        ID_ADV_BTN_PROV_AP => (rgb(146, 64, 14), "Send Wi-Fi (AP)", None, col_card(), None),
+        ID_CLOUD_BTN_DEVS => (rgb(21, 128, 61), t(TextKey::CloudBtnFetch), None, col_bg(), None),
+        ID_CLOUD_BTN_TOKEN => (rgb(37, 99, 235), t(TextKey::CloudBtnPair), None, col_bg(), None),
+        ID_CLOUD_BTN_REFRESH_SPEC => (rgb(15, 118, 110), t(TextKey::CloudBtnRefreshSpec), None, col_bg(), None),
+        ID_CLOUD_BTN_CHECK_FW => (rgb(37, 99, 235), t(TextKey::CloudBtnCheckFw), None, col_bg(), None),
+        ID_CLOUD_BTN_UPDATE_FW => (rgb(180, 83, 9), t(TextKey::CloudBtnUpdateFw), None, col_bg(), None),
+        ID_CLOUD_BTN_REDETECT_LOCAL => (rgb(67, 56, 202), t(TextKey::CloudBtnRedetect), None, col_bg(), None),
+        ID_CLOUD_BTN_CLEAR => (rgb(146, 64, 14), t(TextKey::CloudBtnClear), None, col_bg(), None),
+        ID_CLOUD_BTN_UNBIND_DEV => (rgb(153, 27, 27), t(TextKey::CloudBtnUnbindDev), None, col_bg(), None),
+        ID_CLOUD_BTN_UNBIND_BLE => (danger_sec, t(TextKey::CloudBtnUnbindBle), None, col_bg(), None),
+        ID_CLOUD_BTN_QR_WIN => (rgb(30, 64, 175), t(TextKey::CloudBtnQrWin), None, col_bg(), None),
+        ID_CLOUD_BTN_DETECT_REG => (rgb(14, 116, 144), t(TextKey::CloudBtnDetect), None, col_card(), None),
+        ID_QR_BTN_MINT => (rgb(5, 150, 105), t(TextKey::QrBtnMint), None, col_bg(), None),
+        ID_QR_BTN_FETCH => (rgb(37, 99, 235), t(TextKey::QrBtnFetch), None, col_bg(), None),
+        ID_QR_BTN_LOGOUT => (rgb(146, 64, 14), t(TextKey::QrBtnLogout), None, col_bg(), None),
+        ID_QR_BTN_UNBIND_BLE => (rgb(153, 27, 27), t(TextKey::QrBtnUnbindBle), None, col_bg(), None),
+        ID_ADV_BTN_SCAN_BLE => (rgb(29, 78, 216), t(TextKey::AdvBtnScanBle), None, col_card(), None),
+        ID_ADV_BTN_PROBE_BLE => (rgb(67, 56, 202), t(TextKey::AdvBtnProbeBle), None, col_card(), None),
+        ID_ADV_BTN_GEN_TOK => (rgb(37, 99, 235), t(TextKey::AdvBtnGenTok), None, col_card(), None),
+        ID_ADV_BTN_PROV_BLE => (rgb(21, 128, 61), t(TextKey::AdvBtnPairBle), None, col_card(), None),
+        ID_ADV_BTN_PROV_AP => (rgb(146, 64, 14), t(TextKey::AdvBtnProvAp), None, col_card(), None),
         ID_FLY_BTN_READ => (rgb(37, 99, 235), t(TextKey::FlyBtnRead), None, col_bg(), None),
         ID_FLY_BTN_SEL_ALL => (neutral.0, t(TextKey::FlyBtnAll), neutral.1, col_bg(), neutral.2),
         ID_FLY_BTN_SEL_NONE => (neutral.0, t(TextKey::FlyBtnClear), neutral.1, col_bg(), neutral.2),
@@ -2356,27 +2357,24 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
         }
 
         // =================================================================
-        // SHARED LOG FOOTER (558..582) — Collapsible Log + Live Sync + Energy & Info + Cloud Tools
+        // SHARED LOG FOOTER (558..582) — Collapsible Log + Save Log + Live Sync + Energy & Info + Cloud Tools
         // =================================================================
         G_AUDIT_DRAW_BG.store(col_bg(), Ordering::Relaxed);
-        let footer_right = if d.view == MainView::Home { s(546) } else { cw - s(16) };
+        let footer_right = if d.view == MainView::Home { s(548) } else { cw - s(16) };
         if d.show_log {
-            let log_hdr = if d.view == MainView::Home {
-                t(TextKey::HdrActivityLog)
-            } else {
-                t(TextKey::HdrActivityLogDetail)
-            };
-            draw_text(
-                mem_dc,
-                log_hdr,
-                RECT { left: s(432), top: s(560), right: footer_right, bottom: s(580) },
-                col_muted(),
-                f_bold,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
+            if d.view != MainView::Home {
+                draw_text(
+                    mem_dc,
+                    t(TextKey::HdrActivityLogDetail),
+                    RECT { left: s(490), top: s(560), right: footer_right, bottom: s(580) },
+                    col_muted(),
+                    f_bold,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
+            }
         } else {
-            let max_preview = if d.view == MainView::Home { 14 } else { 62 };
-            let preview = if d.last_log.is_empty() {
+            let max_preview = if d.view == MainView::Home { 10 } else { 52 };
+            let preview = if d.view == MainView::Home || d.last_log.is_empty() {
                 t(TextKey::HdrLogHidden).to_string()
             } else {
                 truncate_chars(&d.last_log, max_preview)
@@ -2384,7 +2382,7 @@ pub(super) unsafe fn paint_window(hwnd: HWND) {
             draw_text(
                 mem_dc,
                 &preview,
-                RECT { left: s(432), top: s(560), right: footer_right, bottom: s(580) },
+                RECT { left: s(490), top: s(560), right: footer_right, bottom: s(580) },
                 col_muted(),
                 f_ui,
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,

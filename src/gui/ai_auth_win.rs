@@ -463,17 +463,13 @@ unsafe extern "system" fn ai_auth_wnd_proc(
             }
 
             G_AUDIT_DRAW_BG.store(col_card(), Ordering::Relaxed);
-            let hint_owned: String;
             let (hint_txt, hint_col) = if active && connected {
-                let pid_str = conn_pid
-                    .map(|id| format!("PID {id}"))
-                    .unwrap_or_else(|| "local".to_string());
-                hint_owned = if i18n::active_lang() == Lang::PtBr {
-                    format!("Sessão em uso ({pid_str} · {conn_cmds} cmd) — clique [Revogar] para encerrar.")
+                let txt = if i18n::active_lang() == Lang::PtBr {
+                    "Sessão ativa — clique em [Revogar] a qualquer momento para encerrar."
                 } else {
-                    format!("Live AI session ({pid_str} · {conn_cmds} cmd) — click [Revoke Now] anytime to stop.")
+                    "Session live — click [Revoke Now] anytime to disconnect."
                 };
-                (hint_owned.as_str(), col_green())
+                (txt, col_green())
             } else if !active || !revealed {
                 (t(TextKey::AiAuthCodeHiddenHint), col_muted())
             } else {

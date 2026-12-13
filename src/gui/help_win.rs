@@ -1,145 +1,150 @@
+//! Bilingual Quick Guide & Credits Window (`EN` + `PT-BR` Markdown rendered via `RICHEDIT50W`).
+
 use super::*;
 
-const HELP_TEXT: &str = "\
-==============================================================================\r\n\
- SmartBulb-LAN (Rust) — LOCAL WI-FI LAN + OFFICIAL BYOK CLOUD + BLUETOOTH LE\r\n\
-==============================================================================\r\n\
-\r\n\
-[1] QUICK START (100% LOCAL LAN — < 20 ms, ZERO CLOUD DEPENDENCY!)\r\n\
-------------------------------------------------------------------------------\r\n\
-  1. Pair your Tuya-compatible smart bulb once with its mobile app so it\r\n\
-     joins your 2.4 GHz Wi-Fi network.\r\n\
-  2. Obtain your Device ID & 16-char Local Key:\r\n\
-     - Click [Cloud / QR Setup] and enter your own free Tuya Developer\r\n\
-       project credentials (developer.tuya.com -> Access ID & Access Secret),\r\n\
-       then click [Detect Servers] & [Fetch Devices & Keys], OR enter them manually.\r\n\
-  3. Click [Scan LAN] (UDP 6666/6667/7000 + parallel TCP 6668 /24 sweep).\r\n\
-  4. Leave 'Via: LAN'. All fields, dropdowns & subwindows auto-save!\r\n\
-\r\n\
-[2] REMOTE INTERNET CONTROL (OFFICIAL BYOK OPENAPI OR OPTIONAL BYOC QR)\r\n\
-------------------------------------------------------------------------------\r\n\
-  * Primary (free for everyone): open [Cloud / QR Setup] and enter your own\r\n\
-    developer.tuya.com Access ID & Access Secret (BYOK).\r\n\
-  * Optional BYOC QR Login: click [QR Login (Optional BYOC)] inside\r\n\
-    [Cloud / QR Setup] and supply your own tuya-device-sharing-sdk Client ID,\r\n\
-    Schema, User Code (and optional target Device ID).\r\n\
-  * Zero hardcoded third-party credentials: all keys & tokens stay strictly\r\n\
-    local inside smartbulb_config.json.\r\n\
-\r\n\
-[3] SEPARATE [Read State] vs [Sync Specs] & SMART CONTROLS\r\n\
-------------------------------------------------------------------------------\r\n\
-  * [Read State] follows [Via:] (Auto: LAN -> BLE -> Cloud QR -> Tuya Dev): reads live\r\n\
-    bulb state (ON/OFF, brightness, white temp, RGB color, scene, timer).\r\n\
-  * [Sync Specs] follows [Sync:] (Auto: Cloud QR -> Tuya Dev -> LAN -> BLE): synchronizes\r\n\
-    your bulb's structural DeviceProfile (DP IDs v1 1..7 vs v2 20..26, min/max\r\n\
-    scales, RGB/CCT/Scene/Timer capabilities) AND auto-detects the bulb's Name &\r\n\
-    Model (official name/product/model from Cloud QR or Tuya Dev, plus offline\r\n\
-    productKey/protocol hints from LAN & BLE — never overwriting custom names!).\r\n\
-  * Cloud QR vs Tuya Dev: choose 'Cloud QR' (BYOC Smart Life / Tuya Smart session)\r\n\
-    or 'Tuya Dev' (developer.tuya.com OpenAPI) independently in both [Via:] and [Sync:].\r\n\
-  * Cloud Profile Lock: once synced from Tuya Cloud, your bulb's exact DP\r\n\
-    schema stays locked even after [Clear Developer Keys] — LAN/BLE will NEVER\r\n\
-    overwrite it unless you explicitly switch to [Sync: LAN]/[Sync: BLE] or\r\n\
-    change to a different Device ID.\r\n\
-  * Auto-Save, EnvelopeV1 Vault & Backups: every field, dropdown, custom color &\r\n\
-    subwindow saves automatically (sealing secrets in AES-256-GCM + AAD EnvelopeV1\r\n\
-    wrapped by Windows DPAPI). Use [Export Config] / [Import Config] or CLI\r\n\
-    `export-config --encrypted` (PBKDF2-SHA256 600k) to migrate safely across PCs!\r\n\
-  * Firmware OTA (in [Cloud / QR Setup]): inspect firmware versions\r\n\
-    ([Check Firmware]) or start a confirmed OTA update ([Update Firmware]).\r\n\
-  * Smart Brightness: respects current mode — adjusts RGB HSV brightness in\r\n\
-    COLOR mode, scales all scene units in SCENE mode (never kicks you out to\r\n\
-    static white!), and adjusts white brightness in WHITE mode.\r\n\
-  * Two-Screen Multi-Bulb Dashboard & Selected Group Control:\r\n\
-    - Screen 1 (My Smart Bulbs): central home for discovery & setup ([Refresh All],\r\n\
-      [Scan LAN], [Cloud / QR Setup], [Pair / BLE], [+ Add Bulb], [Export/Import]).\r\n\
-      Switching [Via:] automatically filters the list to bulbs controllable via that\r\n\
-      transport (LAN, Cloud QR, Tuya Dev, BLE — multi-transport bulbs appear in every\r\n\
-      matching Via; [Via: Auto] shows all saved bulbs). Lists bulbs with live glowing\r\n\
-      ON / dim OFF icons, inline [Rename], instant [Turn ON/OFF], [ ] checkboxes for\r\n\
-      Group Control / [Remove Sel], and [Controls >] (or double-click) per bulb.\r\n\
-    - Screen 2 (Clean Lighting Controls — Individual or Selected Group): zero setup\r\n\
-      clutter! Control Power, Smart Brightness, White Temp, RGB Color, Scenes, Timer,\r\n\
-      Raw DP, [Read State], and [Sync Specs] either for 1 bulb OR simultaneously in\r\n\
-      parallel for any 2+ checked bulbs ([Control Group (N) ->]). In Group Control,\r\n\
-      click [Per-Bulb Via...] to optionally enable an individual Via per bulb (e.g.\r\n\
-      1 bulb over LAN while the rest follow Group Cloud!). Click [<- Bulbs] anytime.\r\n\
-  * System Tray Quick Control Flyout & Live Sync: clicking [X] automatically hides\r\n\
-    SmartBulb-LAN to the Windows System Tray (or launch `SmartBulbLAN.exe --tray`)\r\n\
-    with a live ON/OFF lightbulb icon near the clock (~1-4 MB RAM). Left-click toggles\r\n\
-    the main window; right-click opens the persistent Quick Control Flyout where you\r\n\
-    can check multiple bulbs without closing the popup, toggle ON/OFF, White Presets,\r\n\
-    Brightness, RGB Colors, Scenes, Refresh, Open Full Window, About, or Exit.\r\n\
-  * Automatic Background Live Sync (Phone App / Alexa / Wall Switch -> PC):\r\n\
-    toggle [Live Sync: ON/OFF] in the bottom bar. Uses instant non-blocking LAN TCP\r\n\
-    push (<50ms) with fast 350ms handoff reconnect, plus adaptive Batch Cloud sync\r\n\
-    (OpenAPI v2.0 / Cloud QR batch: 2s foreground, 5s background, 25s in Tray).\r\n\
-  * Energy Monitor & Bulb Info (GUI [Energy & Info] & CLI `energy` / `device-info`):\r\n\
-    tracks real-time wattage (hardware `cur_power` DP when available or calibrated LED\r\n\
-    model), Daily (24h) / Weekly (7d) / Monthly (30d) / Yearly (12m) charts, cost in\r\n\
-    your chosen currency ($ / R$ / EUR / GBP) from your kWh tariff, 7-day Cloud history\r\n\
-    backfill (`energy --sync-cloud`), and full technical diagnostics (LAN IP:Port,\r\n\
-    WAN IP, Device ID, Wi-Fi/BLE MAC, RSSI, Time Zone & Firmware).\r\n\
-  * Options, Multi-Language & Productivity (GUI [About / Options] & Keyboard):\r\n\
-    - Live EN / PT-BR interface switching (with OS Auto-Detect; CLI `lang`).\r\n\
-    - In-app shortcuts: F5 (Read/Refresh), F1 (Quick Guide), Ctrl+T (Dark/Light),\r\n\
-      Ctrl+E (Energy & Info), ESC (close dialog or return Screen 2 -> Screen 1).\r\n\
-    - Opt-in Global Hotkeys (default OFF): Ctrl+Alt+L (toggle), Ctrl+Alt+Up/Down.\r\n\
-    - Opt-in Start with Windows (default OFF): creates a standard Startup .lnk -> --tray\r\n\
-      with ZERO Windows Registry writes.\r\n\
-    - 1-Click Copy Redacted Diagnostics (`diag-report`): strips all IPs, MACs, IDs,\r\n\
-      Local Keys & tokens before pasting into GitHub Issues.\r\n\
-  * Cloud Tools, Demo Lab & Zero-File 2FA AI / MCP Access:\r\n\
-    - [Cloud Tools]: Smart Life Tap-to-Run Scenes (`qr-scenes` / `qr-scene-run`),\r\n\
-      Cloud-Lock LAN-only privacy (`cloud-lock`), bidirectional Cloud Rename\r\n\
-      (`bulb-rename --cloud`), Offline State Queue (`queue-state`), and Insights.\r\n\
-    - Virtual Lab (`SmartBulbLAN.exe --demo`): realistic local Tuya v3.5 virtual bulbs\r\n\
-      (zero hardware needed, zero disk writes to your real config).\r\n\
-    - AI Access & MCP (`[AI Access (2FA)...]` in Options, or CLI `ai-auth` / `mcp`):\r\n\
-      OFF by default with ZERO `.tok` files on disk and ZERO bypass for `--demo`.\r\n\
-      Requires explicit human acceptance of responsibility terms, 60-bit Base32 2FA\r\n\
-      code held strictly in RAM (`Zeroizing`), masked by default (`••••-••••-••••`),\r\n\
-      Windows DWM anti-capture shield (`WDA_EXCLUDEFROMCAPTURE`), physical-TTY-only\r\n\
-      CLI (`CONIN$` / `/dev/tty`), 5-attempt automatic lockout, and 5 granular tiers.\r\n\
-  * ENTER key works in Brightness, White Temp, Timer, Raw DP, and config fields.\r\n\
-  * Sliders preview live while dragging and send cleanly on mouse release.\r\n\
-  * [Pair / BLE] provides BLE Scanner, Deep BLE GATT Diagnostics (0x1910),\r\n\
-    and phone-free Wi-Fi Provisioning to Tuya Developer (BYOK) via BLE or AP\r\n\
-    hotspot (for Smart Life / Cloud QR, pair in the phone app and import via\r\n\
-    [Cloud / QR Setup]).\r\n\
-\r\n\
-[4] LICENSE & OPEN-SOURCE CREDITS\r\n\
-------------------------------------------------------------------------------\r\n\
-  * Copyright (c) 2026 Jaefferson Queiroz — Licensed under the MIT License.\r\n\
-  * Repository: https://github.com/v87bo/SmartBulb-LAN\r\n\
-  * Built with pure-Rust open-source crates (MIT / Apache-2.0 / BSD-3-Clause):\r\n\
-    RustCrypto (aes, aes-gcm, cbc, md-5, sha2, hmac, p256, zeroize), magic-akari/ecb,\r\n\
-    rust-random (getrandom, rand_core), dalek-cryptography/subtle (BSD-3-Clause),\r\n\
-    Microsoft windows-rs, serde/serde_json, crc32fast, and qrcode-rust.\r\n\
-  * Protocol references: TuyaOpen (tuya-ble-sdk, tuya-device-sharing-sdk),\r\n\
-    TinyTuya, TuyaAPI, Home Assistant/LocalTuya, and IETF RFC 4279/5246.\r\n\
-  * Full third-party copyright notices & license texts: THIRD_PARTY_NOTICES.md.\r\n";
+const HELP_MD_EN: &str = "\
+# SmartBulb-LAN — Quick Guide & Credits
+
+Local Wi-Fi LAN (`< 20 ms`), BYOK Tuya Cloud, Bluetooth LE & Zero-File 2FA AI/MCP.
+
+---
+
+## 1. Quick Start (100% Local LAN)
+1. Pair your Tuya-compatible smart bulb once in its mobile app on your **2.4 GHz Wi-Fi**.
+2. Get your **Device ID** and 16-char **Local Key**: open `Cloud / QR Setup`, enter your own free Tuya Developer project keys (https://developer.tuya.com), click **Detect Servers** and **Fetch Devices & Keys** (or type them manually).
+3. Click **Scan LAN** (`UDP 6666/6667/7000` + parallel `TCP 6668` sweep).
+4. Keep `Via: LAN` for offline `< 20 ms` control. All fields, sliders & options auto-save!
+
+## 2. Cloud, Bluetooth LE & Pairing
+- **Tuya Developer (BYOK):** Free official OpenAPI v2.0 over native Windows TLS 1.3/1.2.
+- **QR Login (Optional BYOC):** Inside `Cloud / QR Setup`, supply your own `tuya-device-sharing-sdk` Client ID, Schema & User Code. Zero bundled third-party keys.
+- **Pair / BLE:** BLE scanner, GATT diagnostics (`0x1910`) and phone-free Wi-Fi provisioning to your Tuya Developer account via BLE or AP hotspot.
+- **Read State vs. Sync Specs:** `Read State` follows `Via:` (live ON/OFF, color, brightness); `Sync Specs` follows `Sync:` (exact DP schema, capabilities, name & model — locked once synced from Cloud).
+
+## 3. Controls, Energy Monitor & Shortcuts
+- **Multi-Bulb & Group Control:** Double-click any bulb for full controls, or check `2+` bulbs to control them simultaneously in parallel (with optional `Per-Bulb Via...`).
+- **Smart Brightness:** Preserves active mode (`White`, `RGB Color`, or `Animated Scene`) without kicking you back to white. Press `ENTER` in any numeric field to apply.
+- **System Tray & Live Sync:** Closing `[X]` hides to the System Tray (`--tray`, ~1–4 MB RAM). Right-click the tray icon for the Quick Control Flyout. `Live Sync` tracks external changes (phone app / Alexa / wall switch) via LAN TCP push + adaptive Cloud Pulse.
+- **Energy & Info (`Ctrl+E`):** Tracks live watts (`cur_power` DP or calibrated LED curve), Daily/Weekly/Monthly/Yearly charts, configurable currency cost, 7-day Cloud backfill, and structured technical diagnostics.
+- **GUI Shortcuts:** `F5` Refresh · `F1` Guide · `Ctrl+T` Dark/Light Theme · `Ctrl+E` Energy & Info · `ESC` Back / Close.
+- **Global Hotkeys (opt-in, default OFF):** `Ctrl+Alt+L` Toggle Power · `Ctrl+Alt+Up/Down` Brightness ±15%.
+- **Start with Windows (opt-in, default OFF):** Standard `Startup\\SmartBulb-LAN.lnk` (`--tray`) with zero Registry writes.
+
+## 4. Security, AI Access (2FA) & Bug Reports
+- **Encrypted Vault (`EnvelopeV1`):** Secrets sealed with `AES-256-GCM + AAD` wrapped by Windows DPAPI (or portable `PBKDF2-SHA256 600k` encrypted backups via CLI `export-config --encrypted`).
+- **AI / MCP Access (`Options & About` -> `AI Access (2FA)...`):** OFF by default, zero `.tok` files on disk, 60-bit CSPRNG RAM-only code (`Zeroizing`), masked by default, Windows DWM screen-capture shield (`WDA_EXCLUDEFROMCAPTURE`), 5-attempt auto-lockout, and AI Safety Governor (anti-strobe, Flash-wear guard & WAF/429 circuit breaker).
+- **Safe Bug Reports:** Click **Save Log** (log bar) or **Save Bug Report...** (`Options & About`), or run CLI `diag-report --save`. Automatically includes environment, last 250 logs (RFC 3339 / RFC 5424) and last 100 Flight Recorder spans with **all IPs, IPv6, MACs, Device IDs, Local Keys, SSIDs, usernames, emails & 2FA codes redacted**.
+
+---
+
+## 5. License, Credits & Support
+- **License:** 100% Free & Open-Source under the **MIT License** — Copyright (c) 2026 **Jaefferson Queiroz**.
+- **Repository:** [GitHub — v87bo/SmartBulb-LAN](https://github.com/v87bo/SmartBulb-LAN)
+- **Support the Project:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · Pix / Contact: `v87bo@proton.me`
+- **Pure-Rust Crates:** RustCrypto (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), `ecb`, `getrandom`, `rand_core`, `subtle`, `windows-rs`, `serde`/`serde_json`, `crc32fast`, and `qrcode`. Full notices in `THIRD_PARTY_NOTICES.md`.
+- **Protocol References:** TuyaOpen (`tuya-ble-sdk`, `tuya-device-sharing-sdk`), TinyTuya, TuyaAPI, Home Assistant / LocalTuya, and IETF RFC 4279 / 5246 / 8446.
+";
+
+const HELP_MD_PT_BR: &str = "\
+# SmartBulb-LAN — Guia Rápido & Créditos
+
+Controle local via Wi-Fi LAN (`< 20 ms`), Nuvem Tuya BYOK, Bluetooth LE e acesso IA/MCP 2FA sem arquivos.
+
+---
+
+## 1. Início Rápido (100% LAN Local)
+1. Pareie sua lâmpada compatível com Tuya uma vez no app do celular na rede **Wi-Fi 2.4 GHz**.
+2. Obtenha o **Device ID** e a **Local Key** (16 caracteres): abra `Nuvem / QR`, informe suas chaves gratuitas do Tuya Developer (https://developer.tuya.com), clique em **Detectar Servidores** e **Buscar Lâmpadas & Chaves** (ou digite manualmente).
+3. Clique em **Buscar LAN** (`UDP 6666/6667/7000` + varredura paralela `TCP 6668`).
+4. Deixe `Via: LAN` para resposta instantânea `< 20 ms` totalmente offline. Tudo salva automaticamente!
+
+## 2. Nuvem, Bluetooth LE & Pareamento
+- **Tuya Developer (BYOK):** OpenAPI v2.0 oficial e gratuita via TLS 1.3/1.2 nativo do Windows.
+- **Login QR (BYOC Opcional):** Em `Nuvem / QR`, informe seu próprio Client ID, Schema e User Code do `tuya-device-sharing-sdk`. Zero chaves de terceiros embutidas.
+- **Parear / BLE:** Scanner Bluetooth LE, diagnóstico GATT (`0x1910`) e pareamento Wi-Fi direto na sua conta Tuya Developer sem celular (via BLE ou hotspot AP).
+- **Ler Estado vs. Sincr. Perfil:** `Ler Estado` segue `Via:` (estado atual, brilho, cor); `Sincr. Perfil` segue `Sync:` (mapa exato de DPs, recursos, nome e modelo — travado após sincronizar da Nuvem).
+
+## 3. Controles, Energia & Atalhos
+- **Multi-Lâmpadas & Grupo:** Dê duplo clique em qualquer lâmpada para abrir os controles, ou marque `2+` lâmpadas para controlar em paralelo (com opção `Via / Lâmpada...`).
+- **Brilho Inteligente:** Mantém o modo ativo (`Branco`, `Cor RGB` ou `Cena`) sem voltar para branco estático. Aperte `ENTER` em qualquer campo numérico para aplicar.
+- **Bandeja do Sistema & Live Sync:** Fechar no `[X]` recolhe para a bandeja (`--tray`, ~1–4 MB de RAM). Clique com o botão direito no ícone para abrir o Painel Rápido. O `Sync` acompanha mudanças feitas pelo celular, Alexa ou interruptor.
+- **Energia & Info (`Ctrl+E`):** Potência ao vivo (`cur_power` ou curva LED calibrada), gráficos Diário/Semanal/Mensal/Anual, custo na sua moeda, histórico 7d da Nuvem e tabela técnica estruturada.
+- **Atalhos no App:** `F5` Atualizar · `F1` Guia · `Ctrl+T` Tema Claro/Escuro · `Ctrl+E` Energia & Info · `ESC` Voltar / Fechar.
+- **Atalhos Globais (opcional, padrão OFF):** `Ctrl+Alt+L` Ligar/Desligar · `Ctrl+Alt+↑/↓` Brilho ±15%.
+- **Iniciar com o Windows (opcional, padrão OFF):** Atalho padrão `Startup\\SmartBulb-LAN.lnk` (`--tray`), zero escrita no Registro do Windows.
+
+## 4. Segurança, Acesso IA (2FA) & Relatório de Bugs
+- **Cofre Cifrado (`EnvelopeV1`):** Segredos selados em `AES-256-GCM + AAD` protegidos por Windows DPAPI (e backups portáteis `PBKDF2-SHA256 600k` via CLI `export-config --encrypted`).
+- **Acesso IA / MCP (`Opções & Sobre` -> `Acesso IA (2FA)...`):** Desligado por padrão, zero arquivos `.tok` em disco, código CSPRNG de 60 bits só em RAM (`Zeroizing`), oculto por padrão, escudo anti-captura DWM (`WDA_EXCLUDEFROMCAPTURE`), bloqueio automático após 5 erros e Guarda de Segurança IA (anti-strobe, proteção de Flash e circuit breaker WAF/429).
+- **Relatório Seguro de Bugs:** Clique em **Salvar Log** (barra inferior) ou **Salvar Log de Bug...** (`Opções & Sobre`), ou use `diag-report --save` no CLI. Salva ambiente, últimas 250 linhas de log (RFC 3339 / RFC 5424) e últimos 100 spans do Flight Recorder **removendo automaticamente IPs, IPv6, MACs, Device IDs, Local Keys, SSIDs, nomes de usuário do PC, e-mails e códigos 2FA**.
+
+---
+
+## 5. Licença, Créditos & Apoio
+- **Licença:** 100% Gratuito & Open-Source sob a **Licença MIT** — Copyright (c) 2026 **Jaefferson Queiroz**.
+- **Repositório:** [GitHub — v87bo/SmartBulb-LAN](https://github.com/v87bo/SmartBulb-LAN)
+- **Apoie o Projeto:** [GitHub Sponsors](https://github.com/sponsors/v87bo) · [Ko-fi](https://ko-fi.com/v87bo) · Pix / Contato: `v87bo@proton.me`
+- **Crates Rust:** RustCrypto (`aes`, `aes-gcm`, `cbc`, `md-5`, `sha2`, `hmac`, `p256`, `zeroize`), `ecb`, `getrandom`, `rand_core`, `subtle`, `windows-rs`, `serde`/`serde_json`, `crc32fast` e `qrcode`. Avisos completos em `THIRD_PARTY_NOTICES.md`.
+- **Referências de Protocolo:** TuyaOpen (`tuya-ble-sdk`, `tuya-device-sharing-sdk`), TinyTuya, TuyaAPI, Home Assistant / LocalTuya e IETF RFC 4279 / 5246 / 8446.
+";
+
+fn active_help_markdown() -> &'static str {
+    if i18n::active_lang() == Lang::PtBr {
+        HELP_MD_PT_BR
+    } else {
+        HELP_MD_EN
+    }
+}
+
+fn active_help_title() -> &'static str {
+    if i18n::active_lang() == Lang::PtBr {
+        "Guia Rápido & Créditos — SmartBulb-LAN"
+    } else {
+        "Quick Guide & Credits — SmartBulb-LAN"
+    }
+}
+
+/// Re-renders the open Quick Guide & Credits viewer live when theme (Dark/Light) or language (EN/PT-BR) changes.
+pub(super) unsafe fn refresh_help_window_content() {
+    let hw = G_HELP_HWND.load(Ordering::Acquire) as HWND;
+    if hw.is_null() || IsWindow(hw) == 0 {
+        return;
+    }
+    let wt = to_wide(active_help_title());
+    SetWindowTextW(hw, wt.as_ptr());
+
+    let h_view = G_HELP_EDIT.load(Ordering::Acquire) as HWND;
+    if !h_view.is_null() && IsWindow(h_view) != 0 {
+        let md = active_help_markdown();
+        let rtf = markdown_to_rtf(md, is_light_theme());
+        let plain = markdown_to_plain(md);
+        apply_rich_content(h_view, &rtf, &plain);
+    }
+}
 
 unsafe extern "system" fn help_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             let mut cr = RECT::default();
             GetClientRect(hwnd, &mut cr);
-            let pad = sc(10, G_SCALE_PCT.load(Ordering::Relaxed));
+            let p = G_SCALE_PCT.load(Ordering::Relaxed);
+            let pad = sc(10, p);
             let font = G_FONT_MONO.load(Ordering::Relaxed) as HFONT;
-            let h_edit = create_child(
+            let h_view = create_rich_viewer(
                 hwnd,
-                "EDIT",
-                HELP_TEXT,
-                WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY,
                 pad,
                 pad,
                 (cr.right - cr.left - pad * 2).max(100),
                 (cr.bottom - cr.top - pad * 2).max(100),
                 ID_HELP_EDIT,
                 font,
+                p,
             );
-            G_HELP_EDIT.store(h_edit as usize, Ordering::Release);
+            G_HELP_EDIT.store(h_view as usize, Ordering::Release);
+            let md = active_help_markdown();
+            let rtf = markdown_to_rtf(md, is_light_theme());
+            let plain = markdown_to_plain(md);
+            apply_rich_content(h_view, &rtf, &plain);
             0
         }
         WM_SIZE => {
@@ -148,9 +153,22 @@ unsafe extern "system" fn help_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, l
                 let mut cr = RECT::default();
                 GetClientRect(hwnd, &mut cr);
                 let pad = sc(10, G_SCALE_PCT.load(Ordering::Relaxed));
-                MoveWindow(h_edit, pad, pad, (cr.right - cr.left - pad * 2).max(100), (cr.bottom - cr.top - pad * 2).max(100), 1);
+                MoveWindow(
+                    h_edit,
+                    pad,
+                    pad,
+                    (cr.right - cr.left - pad * 2).max(100),
+                    (cr.bottom - cr.top - pad * 2).max(100),
+                    1,
+                );
             }
             0
+        }
+        WM_NOTIFY => {
+            if handle_rich_notify(hwnd, lparam) {
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_ERASEBKGND => {
             let hdc = wparam as HDC;
@@ -183,6 +201,7 @@ unsafe extern "system" fn help_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, l
 pub(super) unsafe fn open_help_window(owner: HWND) {
     let existing = G_HELP_HWND.load(Ordering::Acquire) as HWND;
     if !existing.is_null() && IsWindow(existing) != 0 {
+        refresh_help_window_content();
         ShowWindow(existing, SW_RESTORE);
         SetForegroundWindow(existing);
         return;
@@ -212,15 +231,28 @@ pub(super) unsafe fn open_help_window(owner: HWND) {
     let p = G_SCALE_PCT.load(Ordering::Acquire);
     let mut wa = RECT { left: 0, top: 0, right: 1280, bottom: 720 };
     let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut wa as *mut RECT as *mut c_void, 0);
-    let w = sc(740, p).min(wa.right - wa.left - 32).max(500);
-    let h = sc(540, p).min(wa.bottom - wa.top - 32).max(380);
+    let w = sc(760, p).min(wa.right - wa.left - 32).max(520);
+    let h = sc(560, p).min(wa.bottom - wa.top - 32).max(400);
     let x = wa.left + ((wa.right - wa.left) - w) / 2;
     let y = wa.top + ((wa.bottom - wa.top) - h) / 2;
 
-    let title = to_wide("Quick Guide — SmartBulb-LAN");
+    let title = to_wide(active_help_title());
     let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
     let real_owner = resolve_main_owner(owner);
-    let hw = CreateWindowExW(0, cls_name.as_ptr(), title.as_ptr(), style, x.max(wa.left), y.max(wa.top), w, h, real_owner, ptr::null_mut(), hinst, ptr::null_mut());
+    let hw = CreateWindowExW(
+        0,
+        cls_name.as_ptr(),
+        title.as_ptr(),
+        style,
+        x.max(wa.left),
+        y.max(wa.top),
+        w,
+        h,
+        real_owner,
+        ptr::null_mut(),
+        hinst,
+        ptr::null_mut(),
+    );
     if !hw.is_null() {
         G_HELP_HWND.store(hw as usize, Ordering::Release);
         apply_window_theme_chrome(hw);

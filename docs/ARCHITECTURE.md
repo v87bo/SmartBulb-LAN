@@ -46,11 +46,12 @@ src/
 ├── win_tls.rs              # Windows Schannel TLS wrapper for direct sockets
 ├── vault.rs                # Hybrid post-quantum-ready `EnvelopeV1` (AES-256-GCM + AAD + DPAPI/PBKDF2-600k)
 ├── config/                 # `AppConfig`, multi-bulb CRUD, `DeviceProfile`, atomic storage & DPAPI bridge
+├── diagnostics.rs          # Cross-OS structured `StructuredDoc`, RFC 3339/5424 logs, CWE-117 & PII redactor
 ├── energy.rs               # Real-time wattage physics model, 24h/7d/30d/12m ledger, configurable currency
 ├── i18n.rs                 # Compile-time exhaustive EN / PT-BR localization + OS language auto-detection
 ├── ai_auth.rs              # OS-agnostic 60-bit Base32 2FA RAM-only session, lockout & cooldown engine
 ├── ai_guard.rs             # Cross-OS AI Safety Governor (anti-strobe/Flash, Raw DP filter, WAF/429 circuit breaker, runaway auto-revoke)
-├── trace.rs                # Opt-in zero-cost Causal Flight Recorder ring buffer (auto-redacted NDJSON)
+├── trace.rs                # Always-on RAM-only Causal Flight Recorder (`256` default / `2048` `--trace`, auto-redacted)
 ├── sim_bulb.rs             # Local virtual Tuya v3.5 TCP+AES-GCM bulb simulator (`--demo` lab)
 ├── platform/               # Clean OS boundary: `windows.rs`, `unix.rs`, `http_stub.rs`, `tls_stub.rs`
 ├── win32_ui.rs             # Pure Win32 FFI bindings (GDI, DWM, ComCtl32, Shell, Named Pipes, Raw Dylib)
@@ -77,7 +78,8 @@ src/
     ├── pixel_oracle.rs     # In-RAM GDI pixel verifier (Delta-E, invisible-control detection, dHash)
     ├── audit.rs            # `--ui-audit` v3 semantic tree, GDI `DT_CALCRECT`, WCAG, GDI/USER leak check
     ├── backup.rs           # Export/Import JSON config dialogs
-    └── help_win.rs         # Quick Guide window
+    ├── md_view.rs          # Zero-crate `RICHEDIT50W` Markdown/StructuredDoc -> RTF viewer with `EDIT` fallback
+    └── help_win.rs         # Bilingual EN/PT-BR Quick Guide & Credits window (`RICHEDIT50W`)
 ```
 
 ---
